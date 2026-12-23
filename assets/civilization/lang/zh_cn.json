@@ -28,5 +28,13 @@
   "item.civilization.obsidian_spear": "黑曜石石矛",
   "item.civilization.flint_crude_axe": "粗制燧石斧",
   "item.civilization.obsidian_crude_axe": "粗制黑曜石斧",
-  "item.civilization.basalt_crude_axe": "粗制玄武岩斧"
+  "item.civilization.basalt_crude_axe": "粗制玄武岩斧",
+  "item.civilization.firewood": "柴火",
+  "item.civilization.firewood_bundle": "柴火捆",
+  "item.civilization.tinder_nest": "干草窝",
+  "item.civilization.fireboard": "钻火板",
+  "item.civilization.hand_drill": "手钻",
+  "item.civilization.wood_ash": "草木灰",
+  "block.civilization.hearth": "火塘",
+  "tooltip.civilization.firewood_groups": "柴火 %s / 4 组（%s 根）"
 }

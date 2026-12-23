@@ -7,13 +7,14 @@
 //! Flow:
 //! 1. Empty-hand right-click (when `progress == 0`) cycles the target head shape.
 //! 2. Right-click with a hammerstone (`civilization:basalt_chunk` or `minecraft:cobblestone`)
-//!    starts a ticking Actionbar sweet-spot rhythm bar driven by the server block entity.
-//! 3. Subsequent right-clicks strike the core:
+//!    opens a graphical timing screen driven by server snapshots.
+//! 3. Clicks inside the window strike the core:
 //!    - Sweet-spot center (40%): Perfect (+1 progress, +2 quality)
 //!    - Sweet-spot edge (60%): Good (+1 progress, +1 quality)
 //!    - Outside: Miss (+1 flaw; non-flake targets shatter cleanly with direct rock loss at max flaws)
 //!    Hammerstones have a probabilistic consumption chance per valid strike.
 //! 4. At `stage == 4`, right-click (or break) collects the finished head/flake with quality tier.
+pub(crate) mod window;
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -34,7 +35,6 @@ const MAX_SESSION_DISTANCE_SQ: f64 = 36.0; // 6 blocks
 const SESSION_IDLE_LIMIT_TICKS: i32 = 160; // 8 seconds
 const STRIKE_COOLDOWN_TICKS: i64 = 7; // 0.35 seconds
 const FEEDBACK_DURATION_TICKS: i32 = 14; // 0.7 seconds
-const BAR_SEGMENTS: usize = 20;
 
 struct KnappingKeys {
     core_block: BlockKey,
@@ -45,25 +45,24 @@ struct KnappingKeys {
 }
 
 static KNAPPING_KEYS: OnceLock<KnappingKeys> = OnceLock::new();
-static ACTIVE_KNAPPERS: Mutex<Vec<u128>> = Mutex::new(Vec::new());
+type Session = ([i32; 3], i64);
+static ACTIVE_KNAPPERS: Mutex<BTreeMap<u128, Session>> = Mutex::new(BTreeMap::new());
 
-pub fn is_player_knapping(uuid: u128) -> bool {
-    ACTIVE_KNAPPERS
-        .lock()
-        .map(|list| list.contains(&uuid))
-        .unwrap_or(false)
+pub(crate) fn reset_sessions() {
+    ACTIVE_KNAPPERS.lock().unwrap().clear();
 }
 
-fn set_player_knapping(uuid: u128, active: bool) {
-    if let Ok(mut list) = ACTIVE_KNAPPERS.lock() {
-        if active {
-            if !list.contains(&uuid) {
-                list.push(uuid);
-            }
-        } else {
-            list.retain(|u| *u != uuid);
-        }
-    }
+pub fn is_player_knapping(uuid: u128) -> bool {
+    ACTIVE_KNAPPERS.lock().unwrap().contains_key(&uuid)
+}
+
+fn in_reach(host: &dyn ServerHost, player: mod_api::PlayerRef, pos: [i32; 3]) -> bool {
+    player.entity().position(host).is_some_and(|p| {
+        let dx = p[0] - (f64::from(pos[0]) + 0.5);
+        let dy = p[1] - (f64::from(pos[1]) + 0.25);
+        let dz = p[2] - (f64::from(pos[2]) + 0.5);
+        dx * dx + dy * dy + dz * dz <= MAX_SESSION_DISTANCE_SQ
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -156,8 +155,8 @@ impl Material {
     /// Triangle-wave cursor advance per tick (0..=1000 half-cycle).
     fn phase_step(self) -> i32 {
         match self {
-            Self::Obsidian => 45, // ~1.1s per sweep
-            Self::Flint => 38,    // ~1.3s per sweep
+            Self::Obsidian => 45,                 // ~1.1s per sweep
+            Self::Flint => 38,                    // ~1.3s per sweep
             Self::Basalt | Self::Limestone => 33, // ~1.5s per sweep
         }
     }
@@ -465,7 +464,7 @@ impl CoreState {
 
     fn clear_session(&mut self) {
         if let Some(uuid) = self.active_player.take() {
-            set_player_knapping(uuid, false);
+            ACTIVE_KNAPPERS.lock().unwrap().remove(&uuid);
         }
         self.phase = 0;
         self.phase_dir = 1;
@@ -485,56 +484,22 @@ impl CoreState {
         }
     }
 
-    fn format_gauge(&self, width_penalty: i32) -> String {
-        let hits = hits_required(self.material, self.target);
-        let width = (base_sweet_width(self.material, self.target) - width_penalty).max(100);
-        let half = width / 2;
-        let lo = (self.sweet_center - half).clamp(0, 1000);
-        let hi = (self.sweet_center + half).clamp(0, 1000);
+    fn advance(&mut self) {
+        let cursor = (self.cursor() + self.material.phase_step()) % 2000;
+        self.phase = cursor.min(2000 - cursor);
+        self.phase_dir = if cursor < 1000 { 1 } else { -1 };
+    }
 
-        let mut bar = String::with_capacity(BAR_SEGMENTS * 4);
-        let cursor_idx = ((self.phase * (BAR_SEGMENTS as i32 - 1)) / 1000)
-            .clamp(0, BAR_SEGMENTS as i32 - 1) as usize;
-        let lo_idx =
-            ((lo * (BAR_SEGMENTS as i32 - 1)) / 1000).clamp(0, BAR_SEGMENTS as i32 - 1) as usize;
-        let hi_idx = ((hi * (BAR_SEGMENTS as i32 - 1)) / 1000)
-            .clamp(lo_idx as i32, BAR_SEGMENTS as i32 - 1) as usize;
-
-        bar.push('[');
-        for i in 0..BAR_SEGMENTS {
-            if i == cursor_idx {
-                bar.push('◆');
-            } else if i == lo_idx || i == hi_idx {
-                bar.push('|');
-            } else if i > lo_idx && i < hi_idx {
-                bar.push('═');
-            } else {
-                bar.push('░');
-            }
+    fn cursor(&self) -> i32 {
+        if self.phase_dir > 0 {
+            self.phase
+        } else {
+            (2000 - self.phase) % 2000
         }
-        bar.push(']');
+    }
 
-        let flaw_text = if self.target == Target::Flake {
-            format!("瑕疵:{}(石片不碎)", self.flaws)
-        } else {
-            format!("瑕疵:{}/{}", self.flaws, self.material.max_flaws())
-        };
-        let suffix = if self.feedback_ticks > 0 && !self.feedback.is_empty() {
-            format!(" {}", self.feedback)
-        } else {
-            String::new()
-        };
-
-        format!(
-            "{}·{} [{}/{}] {} {}{}",
-            self.material.display_name(),
-            self.target.display_name(),
-            self.progress,
-            hits,
-            bar,
-            flaw_text,
-            suffix
-        )
+    fn width(&self, hammer: HammerSpec) -> i32 {
+        (base_sweet_width(self.material, self.target) - hammer.width_penalty).max(100)
     }
 }
 
@@ -578,11 +543,23 @@ fn spawn_chip_particles(
 
 fn core_shapes() -> BlockShapes {
     let mut values = BTreeMap::new();
-    values.insert("0".to_owned(), vec![[0.1875, 0.0, 0.1875, 0.8125, 0.375, 0.8125]]);
-    values.insert("1".to_owned(), vec![[0.1875, 0.0, 0.25, 0.8125, 0.3125, 0.75]]);
+    values.insert(
+        "0".to_owned(),
+        vec![[0.1875, 0.0, 0.1875, 0.8125, 0.375, 0.8125]],
+    );
+    values.insert(
+        "1".to_owned(),
+        vec![[0.1875, 0.0, 0.25, 0.8125, 0.3125, 0.75]],
+    );
     values.insert("2".to_owned(), vec![[0.25, 0.0, 0.25, 0.75, 0.25, 0.75]]);
-    values.insert("3".to_owned(), vec![[0.25, 0.0, 0.3125, 0.75, 0.1875, 0.6875]]);
-    values.insert("4".to_owned(), vec![[0.25, 0.0, 0.3125, 0.75, 0.125, 0.6875]]);
+    values.insert(
+        "3".to_owned(),
+        vec![[0.25, 0.0, 0.3125, 0.75, 0.1875, 0.6875]],
+    );
+    values.insert(
+        "4".to_owned(),
+        vec![[0.25, 0.0, 0.3125, 0.75, 0.125, 0.6875]],
+    );
     BlockShapes {
         properties: vec!["stage".to_owned()],
         values,
@@ -629,7 +606,9 @@ pub fn declare_blocks(event: &mut BlocksEvent<'_>) {
     block
         .default_state
         .insert("material".to_owned(), "flint".to_owned());
-    block.default_state.insert("stage".to_owned(), "0".to_owned());
+    block
+        .default_state
+        .insert("stage".to_owned(), "0".to_owned());
     block.shapes = Some(core_shapes());
     block.collision_shapes = Some(core_shapes());
     event.blocks.push(block);
@@ -648,9 +627,13 @@ fn collect_finished_head(
     pos: [i32; 3],
     state: &CoreState,
 ) -> InteractionResult {
-    if let Some(stack) =
-        build_output_stack(host, state.material, state.target, state.quality, state.flaws)
-    {
+    if let Some(stack) = build_output_stack(
+        host,
+        state.material,
+        state.target,
+        state.quality,
+        state.flaws,
+    ) {
         let q = Quality::from_score(
             state.quality,
             hits_required(state.material, state.target),
@@ -709,6 +692,9 @@ fn handle_empty_or_collect(
         return collect_finished_head(host, player, level, pos, &state);
     }
 
+    if state.active_player.is_some() {
+        return InteractionResult::Consume;
+    }
     if state.progress == 0 {
         let targets = state.material.allowed_targets();
         let cur = targets.iter().position(|t| *t == state.target).unwrap_or(0);
@@ -769,7 +755,12 @@ impl BlockPart for KnappingCoreBlockPart {
     ) -> Option<InteractionResult> {
         let player = host.player(event.click.player)?;
         let level = player.level(host)?;
-        Some(handle_empty_or_collect(host, player, level, event.click.pos))
+        Some(handle_empty_or_collect(
+            host,
+            player,
+            level,
+            event.click.pos,
+        ))
     }
 
     fn use_item_on(
@@ -814,10 +805,7 @@ impl BlockPart for KnappingCoreBlockPart {
                     Text::literal("空手右键切换器型 | 持玄武岩块或圆石右键开敲"),
                 );
             } else {
-                let _ = player.action_bar(
-                    host,
-                    Text::literal("请手持玄武岩块或圆石右键继续敲击"),
-                );
+                let _ = player.action_bar(host, Text::literal("请手持玄武岩块或圆石右键继续敲击"));
             }
             return Some(InteractionResult::Consume);
         };
@@ -832,164 +820,206 @@ impl BlockPart for KnappingCoreBlockPart {
 
         let now = level.game_time(host).unwrap_or(0);
 
-        // First tap enters the active rhythm window without judging a miss.
-        if core.active_player.is_none() {
-            core.active_player = Some(uuid);
-            set_player_knapping(uuid, true);
-            core.phase = 0;
-            core.phase_dir = 1;
-            core.idle_ticks = 0;
-            core.last_strike_tick = now;
-            core.feedback = "找准时机再次右键!".to_owned();
-            core.feedback_ticks = 20;
-            let _ = be.replace_data(host, core.to_nbt());
-            let _ = player.action_bar(host, Text::literal(core.format_gauge(hammer.width_penalty)));
-            return Some(InteractionResult::Success);
-        }
-
-        // Ignore rapid accidental double taps during cooldown.
-        if now - core.last_strike_tick < STRIKE_COOLDOWN_TICKS {
+        if core.active_player.is_some() || is_player_knapping(uuid) {
             return Some(InteractionResult::Consume);
         }
-        core.last_strike_tick = now;
+        core.active_player = Some(uuid);
+        core.phase = 0;
+        core.phase_dir = 1;
         core.idle_ticks = 0;
-
-        let living = LivingRef::new(player.entity());
-        let _ = living.swing(host, Hand::Main, true);
-
-        let width = (base_sweet_width(core.material, core.target) - hammer.width_penalty).max(100);
-        let dist = (core.phase - core.sweet_center).abs();
-        let center_half = width * 2 / 10; // Center 40% of sweet spot
-        let outer_half = width / 2;
-
-        let sound_pitch;
-        let chip_count;
-        let mut consumed_msg = "";
-
-        if dist <= center_half {
-            core.progress += 1;
-            core.quality += 2;
-            core.feedback = "✦ 完美!".to_owned();
-            sound_pitch = 1.65_f32;
-            chip_count = 10;
-        } else if dist <= outer_half {
-            core.progress += 1;
-            core.quality += 1;
-            core.feedback = "✓ 命中".to_owned();
-            sound_pitch = 1.25_f32;
-            chip_count = 7;
-        } else {
-            core.flaws += 1;
-            core.feedback = "× 偏了!".to_owned();
-            sound_pitch = 0.55_f32;
-            chip_count = 4;
-        }
-        core.feedback_ticks = FEEDBACK_DURATION_TICKS;
-
-        // Probabilistic hammerstone consumption (survival only).
-        let is_creative = player.is_creative(host).unwrap_or(false);
-        if !is_creative {
-            let roll = mix64(
-                (now as u64)
-                    ^ ((pos[0] as u64).wrapping_mul(31))
-                    ^ ((pos[2] as u64).wrapping_mul(97))
-                    ^ ((core.progress * 17 + core.flaws * 53) as u64),
-            ) % 100;
-            if roll < u64::from(hammer.consume_chance) {
-                let next_stack = stack.clone().shrink(1);
-                let _ = living.set_hand_item(host, Hand::Main, next_stack);
-                consumed_msg = "（锤石崩损 -1）";
+        core.last_strike_tick = now;
+        core.feedback.clear();
+        core.feedback_ticks = 0;
+        if be.replace_data(host, core.to_nbt()).is_ok() {
+            ACTIVE_KNAPPERS.lock().unwrap().insert(uuid, (pos, now));
+            if !window::sync(host, player, &core, Some(hammer), true) {
+                core.clear_session();
+                let _ = be.replace_data(host, core.to_nbt());
+                let _ =
+                    player.action_bar(host, Text::literal("无法打开打制窗口，请检查客户端模组"));
             }
         }
+        Some(InteractionResult::Success)
+    }
+}
 
-        let center = [
-            f64::from(pos[0]) + 0.5,
-            f64::from(pos[1]) + 0.2,
-            f64::from(pos[2]) + 0.5,
-        ];
+// Accept the visible cursor only within a small latency budget. The server
+// owns the wave, sweet spot, held item and cooldown.
+fn judged_phase(cursor: i32, reported: i32, step: i32) -> i32 {
+    let v = reported.rem_euclid(2000);
+    let offset = (v - cursor + 1000).rem_euclid(2000) - 1000;
+    let sample = if (-3 * step..=step).contains(&offset) {
+        v
+    } else {
+        cursor
+    };
+    sample.min(2000 - sample)
+}
 
-        // Shatter check (flake is protected for new players; non-flake loses the rock directly).
-        if core.target != Target::Flake && core.flaws >= core.material.max_flaws() {
-            core.clear_session();
-            spawn_chip_particles(host, level, pos, core.material, 18, 0.14);
-            let _ = level.play_sound(
-                host,
-                "minecraft:block.glass.break",
-                center,
-                SoundSource::Blocks,
-                0.7,
-                0.7,
-            );
-            let _ = level.play_sound(
-                host,
-                "minecraft:block.stone.break",
-                center,
-                SoundSource::Blocks,
-                0.8,
-                0.65,
-            );
-            let _ = level.remove_block(host, pos, false);
-            let _ = player.action_bar(
-                host,
-                Text::literal(format!(
-                    "失手过多，{}石核崩裂报废！{consumed_msg}",
-                    core.material.display_name()
-                )),
-            );
-            return Some(InteractionResult::Success);
+fn strike(
+    host: &mut dyn ServerHost,
+    player: mod_api::PlayerRef,
+    pos: [i32; 3],
+    cursor: Option<i32>,
+) -> Option<()> {
+    let level = player.level(host)?;
+    if !in_reach(host, player, pos) || level.block(host, pos)? != KNAPPING_KEYS.get()?.core_block {
+        return None;
+    }
+    let be = host.block_entity(level, pos)?;
+    let mut core = CoreState::from_nbt(&be.data(host)?);
+    if core.active_player != Some(player.uuid()) {
+        return None;
+    }
+    let Some(cursor) = cursor else {
+        core.clear_session();
+        let _ = be.replace_data(host, core.to_nbt());
+        return None;
+    };
+    let stack = LivingRef::new(player.entity()).hand_item(host, Hand::Main)?;
+    let hammer = hammer_spec(&stack.item().id(host))?;
+    let now = level.game_time(host)?;
+    // Ignore rapid accidental double taps during cooldown.
+    if now - core.last_strike_tick < STRIKE_COOLDOWN_TICKS {
+        return None;
+    }
+    core.last_strike_tick = now;
+    core.idle_ticks = 0;
+
+    let living = LivingRef::new(player.entity());
+    let _ = living.swing(host, Hand::Main, true);
+
+    let width = core.width(hammer);
+    let dist =
+        (judged_phase(core.cursor(), cursor, core.material.phase_step()) - core.sweet_center).abs();
+    let center_half = width * 2 / 10; // Center 40% of sweet spot
+    let outer_half = width / 2;
+
+    let sound_pitch;
+    let chip_count;
+    let mut consumed_msg = "";
+
+    if dist <= center_half {
+        core.progress += 1;
+        core.quality += 2;
+        core.feedback = "完美".to_owned();
+        sound_pitch = 1.65_f32;
+        chip_count = 10;
+    } else if dist <= outer_half {
+        core.progress += 1;
+        core.quality += 1;
+        core.feedback = "命中".to_owned();
+        sound_pitch = 1.25_f32;
+        chip_count = 7;
+    } else {
+        core.flaws += 1;
+        core.feedback = "偏了".to_owned();
+        sound_pitch = 0.55_f32;
+        chip_count = 4;
+    }
+    core.feedback_ticks = FEEDBACK_DURATION_TICKS;
+
+    // Probabilistic hammerstone consumption (survival only).
+    let is_creative = player.is_creative(host).unwrap_or(false);
+    if !is_creative {
+        let roll = mix64(
+            (now as u64)
+                ^ ((pos[0] as u64).wrapping_mul(31))
+                ^ ((pos[2] as u64).wrapping_mul(97))
+                ^ ((core.progress * 17 + core.flaws * 53) as u64),
+        ) % 100;
+        if roll < u64::from(hammer.consume_chance) {
+            let next_stack = stack.clone().shrink(1);
+            let _ = living.set_hand_item(host, Hand::Main, next_stack);
+            consumed_msg = "（锤石崩损 -1）";
         }
+    }
 
-        spawn_chip_particles(host, level, pos, core.material, chip_count, 0.08);
+    let center = [
+        f64::from(pos[0]) + 0.5,
+        f64::from(pos[1]) + 0.2,
+        f64::from(pos[2]) + 0.5,
+    ];
+
+    // Shatter check (flake is protected for new players; non-flake loses the rock directly).
+    if core.target != Target::Flake && core.flaws >= core.material.max_flaws() {
+        window::sync(host, player, &core, None, false);
+        core.clear_session();
+        spawn_chip_particles(host, level, pos, core.material, 18, 0.14);
         let _ = level.play_sound(
             host,
-            "minecraft:block.stone.hit",
+            "minecraft:block.glass.break",
             center,
             SoundSource::Blocks,
             0.7,
-            sound_pitch,
+            0.7,
         );
-
-        let hits = hits_required(core.material, core.target);
-        if core.progress >= hits {
-            core.clear_session();
-            let _ = be.replace_data(host, core.to_nbt());
-            let _ = host.set_block_property(pos, "stage", "4");
-            let _ = level.play_sound(
-                host,
-                "minecraft:block.amethyst_block.chime",
-                center,
-                SoundSource::Blocks,
-                0.7,
-                1.35,
-            );
-            let q = Quality::from_score(core.quality, hits, core.flaws);
-            let _ = player.action_bar(
-                host,
-                Text::literal(format!(
-                    "打制完成！[{}] {}{} — 右键收取{consumed_msg}",
-                    q.label(),
-                    core.material.display_name(),
-                    core.target.display_name()
-                )),
-            );
-            return Some(InteractionResult::Success);
-        }
-
-        // Shift sweet spot after each successful hit so rhythm stays engaging.
-        if dist <= outer_half {
-            core.sweet_center = next_sweet_center(pos, now, core.progress, core.flaws);
-            let next_stage = core.visual_stage().to_string();
-            let _ = host.set_block_property(pos, "stage", &next_stage);
-        }
-        let _ = be.replace_data(host, core.to_nbt());
-        let msg = if consumed_msg.is_empty() {
-            core.format_gauge(hammer.width_penalty)
-        } else {
-            format!("{} {consumed_msg}", core.format_gauge(hammer.width_penalty))
-        };
-        let _ = player.action_bar(host, Text::literal(msg));
-        Some(InteractionResult::Success)
+        let _ = level.play_sound(
+            host,
+            "minecraft:block.stone.break",
+            center,
+            SoundSource::Blocks,
+            0.8,
+            0.65,
+        );
+        let _ = level.remove_block(host, pos, false);
+        let _ = player.action_bar(
+            host,
+            Text::literal(format!(
+                "失手过多，{}石核崩裂报废！{consumed_msg}",
+                core.material.display_name()
+            )),
+        );
+        return Some(());
     }
+
+    spawn_chip_particles(host, level, pos, core.material, chip_count, 0.08);
+    let _ = level.play_sound(
+        host,
+        "minecraft:block.stone.hit",
+        center,
+        SoundSource::Blocks,
+        0.7,
+        sound_pitch,
+    );
+
+    let hits = hits_required(core.material, core.target);
+    if core.progress >= hits {
+        window::sync(host, player, &core, None, false);
+        core.clear_session();
+        let _ = be.replace_data(host, core.to_nbt());
+        let _ = host.set_block_property(pos, "stage", "4");
+        let _ = level.play_sound(
+            host,
+            "minecraft:block.amethyst_block.chime",
+            center,
+            SoundSource::Blocks,
+            0.7,
+            1.35,
+        );
+        let q = Quality::from_score(core.quality, hits, core.flaws);
+        let _ = player.action_bar(
+            host,
+            Text::literal(format!(
+                "打制完成！[{}] {}{} — 右键收取{consumed_msg}",
+                q.label(),
+                core.material.display_name(),
+                core.target.display_name()
+            )),
+        );
+        return Some(());
+    }
+
+    // Shift sweet spot after each successful hit so rhythm stays engaging.
+    if dist <= outer_half {
+        core.sweet_center = next_sweet_center(pos, now, core.progress, core.flaws);
+        let next_stage = core.visual_stage().to_string();
+        let _ = host.set_block_property(pos, "stage", &next_stage);
+    }
+    core.feedback.push_str(consumed_msg);
+    let _ = be.replace_data(host, core.to_nbt());
+    window::sync(host, player, &core, Some(hammer), false);
+    Some(())
 }
 
 #[mod_api::horizon_part]
@@ -1015,6 +1045,24 @@ impl BlockEntityPart for KnappingCoreEntityPart {
         }
     }
 
+    fn pre_remove_side_effects(
+        &self,
+        _level: &mut dyn mod_api::LevelRandomHost,
+        event: &mut mod_api::PreRemoveSideEffectsEvent<'_>,
+    ) {
+        if let Some(uuid) = CoreState::from_nbt(&event.entity.nbt).active_player {
+            ACTIVE_KNAPPERS.lock().unwrap().remove(&uuid);
+        }
+    }
+
+    fn on_chunk_unloaded(&self, host: HostSide<'_>, event: &mut mod_api::OnChunkUnloadedEvent<'_>) {
+        if matches!(host, HostSide::Server(_)) {
+            if let Some(uuid) = CoreState::from_nbt(&event.entity.nbt).active_player {
+                ACTIVE_KNAPPERS.lock().unwrap().remove(&uuid);
+            }
+        }
+    }
+
     fn block_entity_on_load(&self, mut host: HostSide<'_>, event: &mut BlockEntityOnLoadEvent) {
         let HostSide::Server(server) = host.reborrow() else {
             return;
@@ -1024,6 +1072,7 @@ impl BlockEntityPart for KnappingCoreEntityPart {
         };
         let mut core = CoreState::from_nbt(&data);
         if core.active_player.is_some() {
+            core.active_player = None; // A saved session may belong to another world load.
             core.clear_session();
             let _ = event.entity.replace_data(server, core.to_nbt());
         }
@@ -1047,40 +1096,28 @@ impl BlockEntityPart for KnappingCoreEntityPart {
         };
 
         let pos = event.pos;
-        let too_far = player.entity().position(host).is_some_and(|p| {
-            let dx = p[0] - (f64::from(pos[0]) + 0.5);
-            let dy = p[1] - (f64::from(pos[1]) + 0.25);
-            let dz = p[2] - (f64::from(pos[2]) + 0.5);
-            dx * dx + dy * dy + dz * dz > MAX_SESSION_DISTANCE_SQ
-        });
+        let too_far =
+            !in_reach(host, player, pos) || player.level(host) != host.level(host.dimension());
         let held = LivingRef::new(player.entity()).hand_item(host, Hand::Main);
         let hammer = held.as_ref().and_then(|s| hammer_spec(&s.item().id(host)));
 
         core.idle_ticks += 1;
         if too_far || hammer.is_none() || core.idle_ticks >= SESSION_IDLE_LIMIT_TICKS {
+            window::sync(host, player, &core, None, false);
             core.clear_session();
             event.entity.nbt = core.to_nbt();
             let _ = player.action_bar(host, Text::literal("已暂停打制，进度已保留"));
             return;
         }
 
-        let hammer = hammer.unwrap();
-        let step = core.material.phase_step();
-        core.phase += step * core.phase_dir;
-        if core.phase >= 1000 {
-            core.phase = 1000;
-            core.phase_dir = -1;
-        } else if core.phase <= 0 {
-            core.phase = 0;
-            core.phase_dir = 1;
-        }
+        core.advance();
 
         if core.feedback_ticks > 0 {
             core.feedback_ticks -= 1;
         }
 
-        if core.idle_ticks % 2 == 0 {
-            let _ = player.action_bar(host, Text::literal(core.format_gauge(hammer.width_penalty)));
+        if core.idle_ticks % 5 == 0 {
+            window::sync(host, player, &core, hammer, false);
         }
 
         event.entity.nbt = core.to_nbt();
@@ -1205,10 +1242,7 @@ pub fn on_right_click_block(host: &mut HostSide<'_>, event: &mut RightClickBlock
     Flow::Cancel
 }
 
-pub fn on_player_destroyed_block(
-    host: &mut dyn ServerHost,
-    event: &mut PlayerDestroyedBlockEvent,
-) {
+pub fn on_player_destroyed_block(host: &mut dyn ServerHost, event: &mut PlayerDestroyedBlockEvent) {
     if event.state.block().id(host) != KNAPPING_CORE_ID {
         return;
     }
@@ -1228,9 +1262,6 @@ pub fn on_player_destroyed_block(
         return;
     };
     let core = CoreState::from_nbt(nbt);
-    if let Some(uuid) = core.active_player {
-        set_player_knapping(uuid, false);
-    }
     let pos = event.pos;
 
     let drop = if core.visual_stage() == 4 {
@@ -1254,6 +1285,7 @@ pub fn on_player_destroyed_block(
 }
 
 pub fn register(r: &mut dyn Registrar) {
+    window::register(r);
     let core_block = r.block_key(KNAPPING_CORE_ID);
     r.block_part(core_block, KnappingCoreBlockPart);
 
@@ -1291,4 +1323,51 @@ pub fn register(r: &mut dyn Registrar) {
         raw_items,
         outputs,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_preserves_speed_across_turns_and_save_load() {
+        for material in Material::ALL {
+            let mut core = CoreState {
+                material,
+                ..Default::default()
+            };
+            for tick in 1..=200 {
+                core.advance();
+                core = CoreState::from_nbt(&core.to_nbt());
+                assert_eq!(core.cursor(), tick * material.phase_step() % 2000);
+            }
+        }
+    }
+
+    #[test]
+    fn compensation_is_bounded_even_at_turns_and_wrap() {
+        assert_eq!(judged_phase(15, 1980, 38), 20);
+        assert_eq!(judged_phase(1030, 990, 38), 990);
+        assert_eq!(judged_phase(1030, 530, 38), 970);
+        assert_eq!(judged_phase(500, 539, 38), 500);
+        assert_eq!(judged_phase(500, 386, 38), 386);
+        assert_eq!(judged_phase(500, 385, 38), 500);
+    }
+
+    #[test]
+    fn pause_preserves_work() {
+        let mut core = CoreState {
+            progress: 1,
+            quality: 2,
+            flaws: 1,
+            phase: 880,
+            ..Default::default()
+        };
+        core.clear_session();
+        let saved = CoreState::from_nbt(&core.to_nbt());
+        assert_eq!(
+            (saved.progress, saved.quality, saved.flaws, saved.cursor()),
+            (1, 2, 1, 0)
+        );
+    }
 }

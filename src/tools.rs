@@ -30,14 +30,14 @@ const FIBER_GRASS_BLOCKS: &[&str] = &[
     "minecraft:tall_dry_grass",
 ];
 
-const FLAKE_IDS: &[&str] = &[
+pub(crate) const FLAKE_IDS: &[&str] = &[
     "civilization:flint_flake",
     "civilization:obsidian_flake",
     "civilization:basalt_flake",
     "civilization:limestone_flake",
 ];
 
-const KNIFE_IDS: &[&str] = &["civilization:flint_knife", "civilization:obsidian_knife"];
+pub(crate) const KNIFE_IDS: &[&str] = &["civilization:flint_knife", "civilization:obsidian_knife"];
 
 const KNOWN_AXE_IDS: &[&str] = &[
     "civilization:flint_crude_axe",
@@ -56,6 +56,7 @@ struct ToolKeys {
     air: ItemKey,
     fiber: ItemKey,
     stick: ItemKey,
+    wood: ItemKey,
     flakes: Vec<ItemKey>,
     knives: Vec<ItemKey>,
     axes: Vec<ItemKey>,
@@ -304,6 +305,7 @@ pub fn register(r: &mut dyn Registrar) {
         air,
         fiber,
         stick,
+        wood: r.item_key("civilization:firewood"),
         flakes,
         knives,
         axes,
@@ -314,11 +316,9 @@ pub fn on_prepare_item_craft(
     host: &mut dyn ServerHost,
     event: &mut PrepareItemCraftEvent<'_>,
 ) -> Option<ItemStack> {
-    let bare = event
-        .name
-        .strip_prefix("minecraft:")
-        .unwrap_or(event.name);
-    if !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
+    let bare = event.name.strip_prefix("minecraft:").unwrap_or(event.name);
+    let campfire = matches!(bare, "campfire" | "soul_campfire");
+    if !campfire && !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
         return None;
     }
 
@@ -326,7 +326,11 @@ pub fn on_prepare_item_craft(
         if !crate::knapping::is_player_knapping(player.uuid()) {
             let _ = player.action_bar(
                 host,
-                Text::literal("木质工具已禁用！请捡拾地表碎石，潜行右键地面打制石器"),
+                Text::literal(if campfire {
+                    "请在地面放柴火，加入干草窝后用手钻生火"
+                } else {
+                    "木质工具已禁用！请捡拾地表碎石，潜行右键地面打制石器"
+                }),
             );
         }
     }
@@ -343,9 +347,7 @@ fn is_valid_axe(host: &dyn Host, stack: Option<&ItemStack>) -> bool {
 }
 
 fn is_known_axe_key(key: ItemKey) -> bool {
-    TOOL_KEYS
-        .get()
-        .is_some_and(|keys| keys.axes.contains(&key))
+    TOOL_KEYS.get().is_some_and(|keys| keys.axes.contains(&key))
 }
 
 /// Without an axe, logs break slowly (vanilla wrong-tool speed: ~10s) and yield nothing.
@@ -438,52 +440,75 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
         }
     }
 
-    let Some(tool) = event.tool else {
-        return;
-    };
     let Some(keys) = TOOL_KEYS.get() else {
         return;
     };
-
     let block_name = level.state_block(event.state).unwrap_or_default();
-    let is_fiber_grass = FIBER_GRASS_BLOCKS.iter().any(|id| *id == block_name);
+    let is_fiber_grass = FIBER_GRASS_BLOCKS.contains(&block_name);
     let is_leaves = level
         .block_in_tag(event.state.block(), "minecraft:leaves")
         .unwrap_or(false);
-    if !is_fiber_grass && !is_leaves {
+
+    let kind = event
+        .tool
+        .map(|tool| tool_kind_for_drop(event.breaker_entity, keys, tool))
+        .unwrap_or(DropTool::Other);
+    let cutting = !matches!(kind, DropTool::Other);
+    if is_leaves && cutting {
+        // Replace the vanilla stick roll so total firewood never exceeds two.
+        event.drops.retain(|drop| drop.stack.item() != keys.stick);
+    } else if is_leaves
+        || matches!(
+            block_name,
+            "minecraft:dead_bush" | "minecraft:bamboo" | "minecraft:bamboo_sapling"
+        )
+    {
+        for drop in event.drops.iter_mut() {
+            if drop.stack.item() == keys.stick {
+                drop.stack = ItemStack::new(keys.wood, drop.stack.count()).unwrap();
+            }
+        }
+    }
+    if !cutting || (!is_fiber_grass && !is_leaves) {
         return;
     }
-
-    let (fiber_count, stick_chance) = match tool_kind_for_drop(event.breaker_entity, keys, tool) {
-        DropTool::Knife => (2 + ((event.pos.x ^ event.pos.z).unsigned_abs() % 2), 60),
-        DropTool::Flake => (1 + ((event.pos.x ^ event.pos.z).unsigned_abs() % 2), 40),
-        DropTool::Other => return,
+    let (item, count) = if is_leaves {
+        use std::hash::{BuildHasher, RandomState};
+        // Fresh seed per harvest, including repeat harvests at the same position.
+        let roll = RandomState::new().hash_one((event.pos.x, event.pos.y, event.pos.z));
+        (keys.wood, leaf_yield(roll))
+    } else {
+        let base = if matches!(kind, DropTool::Knife) {
+            2
+        } else {
+            1
+        };
+        (
+            keys.fiber,
+            base + (event.pos.x ^ event.pos.z).unsigned_abs() % 2,
+        )
     };
-
     let drop_pos = [
         f64::from(event.pos.x) + 0.5,
         f64::from(event.pos.y) + 0.35,
         f64::from(event.pos.z) + 0.5,
     ];
 
-    if is_fiber_grass {
-        if let Some(stack) = ItemStack::new(keys.fiber, fiber_count) {
-            let mut drop = ItemDrop::new(stack, drop_pos, [0.0, 0.14, 0.0], 10);
-            drop.thrower = event.breaker;
-            event.drops.push(drop);
-        }
-    } else if is_leaves {
-        let hash = ((event.pos.x as u64).wrapping_mul(73_856_093))
-            ^ ((event.pos.y as u64).wrapping_mul(19_349_663))
-            ^ ((event.pos.z as u64).wrapping_mul(83_492_791));
-        if hash % 100 < stick_chance {
-            if let Some(stack) = ItemStack::new(keys.stick, 1) {
-                let mut drop = ItemDrop::new(stack, drop_pos, [0.0, 0.14, 0.0], 10);
-                drop.thrower = event.breaker;
-                event.drops.push(drop);
-            }
-        }
+    if let Some(stack) = ItemStack::new(item, count) {
+        let mut drop = ItemDrop::new(stack, drop_pos, [0.0, 0.14, 0.0], 10);
+        drop.thrower = event.breaker;
+        event.drops.push(drop);
     }
+}
+
+fn leaf_yield(roll: u64) -> u32 {
+    1 + (roll & 1) as u32
+}
+
+#[test]
+fn leaf_yield_is_one_plus_an_even_coin_flip() {
+    assert_eq!((0..256).map(leaf_yield).filter(|&n| n == 1).count(), 128);
+    assert_eq!((0..256).map(leaf_yield).filter(|&n| n == 2).count(), 128);
 }
 
 enum DropTool {
@@ -492,11 +517,7 @@ enum DropTool {
     Other,
 }
 
-fn tool_kind_for_drop(
-    _breaker: Option<EntityRef>,
-    keys: &ToolKeys,
-    tool: &ItemStack,
-) -> DropTool {
+fn tool_kind_for_drop(_breaker: Option<EntityRef>, keys: &ToolKeys, tool: &ItemStack) -> DropTool {
     let key = tool.item();
     if keys.knives.contains(&key) {
         return DropTool::Knife;

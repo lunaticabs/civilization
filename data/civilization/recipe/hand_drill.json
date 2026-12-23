@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "civilization:fireboard",
+    "minecraft:stick"
+  ],
+  "result": {
+    "id": "civilization:hand_drill",
+    "count": 1
+  }
+}
