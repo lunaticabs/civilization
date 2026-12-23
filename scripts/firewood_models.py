@@ -1,11 +1,12 @@
-"""Generate one continuous, bound stack of long billets at each fill level."""
+"""Generate one continuous, bound stack of branches at each fill level."""
 import json
-from math import sqrt
+from math import cos, radians, sin, sqrt
 from pathlib import Path
+from random import Random
 
 ROOT = Path(__file__).resolve().parents[1] / "assets/civilization"
 SIDES = ("down", "up", "north", "south", "west", "east")
-# Rows from the ground up, billet width, row height, binding locations.
+# Rows from the ground up, average width, row height, binding locations.
 # The same profiles in src/hearth.rs define the selection and collision boxes.
 PROFILES = [
     ((3, 3, 2), 2.30, 2.05, (8,)),
@@ -14,7 +15,7 @@ PROFILES = [
     ((4, 6, 6, 6, 6, 4), 2.42, 2.30, (4, 12)),
 ]
 WOOD = ("oak_log", "spruce_log", "stripped_oak_log", "dark_oak_log")
-BARK = (0, 1, 0, 2, 1, 3, 0, 1, 2, 0, 3, 1, 0)
+BARK = (0, 1, 0, 2, 1, 3, 0, 1, 0, 0, 3, 1, 0)
 
 
 def write(path, data):
@@ -47,7 +48,7 @@ def box(lo, hi, material, rotation=None):
 def binding(x, radius, height, bottom, top):
     """Trace a closed loop in the yz plane, clipping the shoulders at 45 degrees."""
     left, right = x - .38, x + .38
-    for y, bevel in ((.17, bottom), (height, top)):
+    for y, bevel in ((.19, bottom), (height, top)):
         span = radius - bevel
         yield box((left, y - .16, 8 - span - .09),
                   (right, y + .16, 8 + span + .09), "cord")
@@ -55,7 +56,7 @@ def binding(x, radius, height, bottom, top):
         z = 8 + radius * sign
         yield box((left, .09 + bottom, z - .16),
                   (right, height - top + .09, z + .16), "cord")
-        for y, slope, bevel in ((.17, -1, bottom), (height, 1, top)):
+        for y, slope, bevel in ((.19, -1, bottom), (height, 1, top)):
             if not bevel:
                 continue
             cy = y - slope * bevel / 2
@@ -65,19 +66,79 @@ def binding(x, radius, height, bottom, top):
                       "cord", ("x", -45 * sign * slope, (x, cy, cz)))
 
 
+def limb(x, y, z, direction, length, width, bark, axis, angle):
+    """Start the offshoot inside the parent so the fork stays connected."""
+    # Keep the rotated tip inside the block, even on the widest bundle.
+    r = width / 2
+    c, s = cos(radians(angle)), abs(sin(radians(angle)))
+    along = 16 - x if direction > 0 else x
+    across = (16 - y if angle > 0 else y) if axis == "z" else (z if angle > 0 else 16 - z)
+    length = min(length, (along - .04 - r * s) / c, (across - .04 - r * c) / s)
+    left, right = sorted((x - direction * .3, x + direction * length))
+    return box((left, y - r, z - r), (right, y + r, z + r),
+               bark, (axis, direction * angle, (x, y, z)))
+
+
 def bundle(n):
     rows, pitch, step, ties = PROFILES[n - 1]
     assert sum(rows) == 8 * n
+    rng = Random(317 * n)
+    # Row, column, end, axis and angle. Keep the forks outside the bindings.
+    forks = {
+        (len(rows) - 1, 0): (-1, "z", 45),
+        (1, 0): (1, "y", 45),
+        (1, rows[1] - 1): (-1, "y", -45),
+    }
+    if n > 1:
+        forks[len(rows) - 1, rows[-1] - 1] = (1, "z", 22.5)
+    if n > 2:
+        forks[len(rows) - 2, 0] = (-1, "z", 45)
+        forks[len(rows) - 2, rows[-2] - 1] = (1, "z", 45)
+
     for row, count in enumerate(rows):
-        for col in range(count):
-            # Stagger the split ends independently, keeping all pieces under both loops.
-            seed = 13 * row + 7 * col + 11 * n
-            y = .30 + row * step
-            z = 8 + (col - count / 2) * pitch
-            start = .08 + .18 * (seed % 8)
-            end = 15.92 - .16 * ((seed * 5 + row) % 9)
-            bark = WOOD[BARK[(seed + row * 3) % len(BARK)]]
-            yield box((start, y, z + .025), (end, y + step - .045, z + pitch - .025), bark)
+        # Vary individual diameters while filling the same span inside the rope.
+        widths = [rng.uniform(.68, 1.32) for _ in range(count)]
+        unit = count * pitch / sum(widths)
+        edge = 8 - count * pitch / 2
+        for col, weight in enumerate(widths):
+            width = weight * unit
+            z = edge + width / 2
+            edge += width
+            y = .30 + (row + .5) * step + rng.uniform(-.16, .16)
+            start, end = rng.uniform(.05, 2.85), rng.uniform(13.15, 15.95)
+            bark = WOOD[rng.choice(BARK)]
+            roll = rng.choice((-45, -22.5, 0, 22.5, 45))
+            scale = {0: .99, 22.5: .84, 45: .78}[abs(roll)]
+            rz = width * scale / 2
+            ry = step * scale * rng.uniform(.38, .54)
+            if row == 0:
+                y = max(y, .12 + (ry if not roll else (ry + rz) / sqrt(2)))
+            fork = forks.get((row, col))
+            if fork:
+                direction, axis, angle = fork
+                x = ties[-1] + .65 if direction > 0 else ties[0] - .65
+                if n == 1:
+                    x = 10 if direction > 0 else 6
+                if direction > 0:
+                    end = max(end, 15.35)
+                else:
+                    start = min(start, .65)
+                length = min(4.7, min(x, 16 - x) + .45)
+                yield limb(x, y, z, direction, length, rng.uniform(.68, 1.04), bark, axis, angle)
+            elif rng.random() < .38:
+                # A thinner, crooked tip breaks up the lines of the long shafts.
+                direction = rng.choice((-1, 1))
+                if direction > 0:
+                    end = max(13, end - 1.8)
+                    x = end - .45
+                else:
+                    start = min(3, start + 1.8)
+                    x = start + .45
+                angle = 22.5 if row == 0 else rng.choice((-22.5, 22.5))
+                yield limb(x, y, z, direction, rng.uniform(2, 3.25),
+                           min(ry, rz) * 1.35, bark, "z", angle)
+            yield box((start, y - ry, z - rz), (end, y + ry, z + rz), bark,
+                      ("x", roll, (8, y, z)) if roll else None)
 
     radius = max(rows) * pitch / 2 + .12
     height = .40 + len(rows) * step
