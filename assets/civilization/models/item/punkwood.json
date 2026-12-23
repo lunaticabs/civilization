@@ -1,0 +1,33 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "brown_mushroom_block": "minecraft:block/brown_mushroom_block",
+    "spruce_log": "minecraft:block/spruce_log",
+    "stripped_spruce_log": "minecraft:block/stripped_spruce_log",
+    "particle": "minecraft:block/stripped_spruce_log"
+  },
+  "display": {
+    "gui": {
+      "rotation": [
+        25,
+        330,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "translation": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "elements": [
+    {"from":[2,4,5],"to":[14,9,11],"faces":{"north":{"texture":"#stripped_spruce_log"},"east":{"texture":"#stripped_spruce_log"},"south":{"texture":"#stripped_spruce_log"},"west":{"texture":"#stripped_spruce_log"},"up":{"texture":"#stripped_spruce_log"},"down":{"texture":"#stripped_spruce_log"}}},
+    {"from":[4,8,6],"to":[12,11,10],"faces":{"north":{"texture":"#brown_mushroom_block"},"east":{"texture":"#brown_mushroom_block"},"south":{"texture":"#brown_mushroom_block"},"west":{"texture":"#brown_mushroom_block"},"up":{"texture":"#brown_mushroom_block"},"down":{"texture":"#brown_mushroom_block"}},"rotation":{"axis":"z","angle":-22.5,"origin":[8,8,8]}},
+    {"from":[1,6,6],"to":[6,10,9],"faces":{"north":{"texture":"#spruce_log"},"east":{"texture":"#spruce_log"},"south":{"texture":"#spruce_log"},"west":{"texture":"#spruce_log"},"up":{"texture":"#spruce_log"},"down":{"texture":"#spruce_log"}}}
+  ]
+}

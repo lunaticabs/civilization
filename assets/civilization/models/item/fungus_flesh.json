@@ -1,0 +1,31 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "brown_mushroom_block": "minecraft:block/brown_mushroom_block",
+    "stripped_oak_log": "minecraft:block/stripped_oak_log",
+    "particle": "minecraft:block/stripped_oak_log"
+  },
+  "display": {
+    "gui": {
+      "rotation": [
+        25,
+        330,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "translation": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "elements": [
+    {"from":[2,5,4],"to":[14,8,12],"faces":{"north":{"texture":"#stripped_oak_log"},"east":{"texture":"#stripped_oak_log"},"south":{"texture":"#stripped_oak_log"},"west":{"texture":"#stripped_oak_log"},"up":{"texture":"#stripped_oak_log"},"down":{"texture":"#stripped_oak_log"}}},
+    {"from":[3,8,5],"to":[13,10,11],"faces":{"north":{"texture":"#brown_mushroom_block"},"east":{"texture":"#brown_mushroom_block"},"south":{"texture":"#brown_mushroom_block"},"west":{"texture":"#brown_mushroom_block"},"up":{"texture":"#brown_mushroom_block"},"down":{"texture":"#brown_mushroom_block"}}}
+  ]
+}

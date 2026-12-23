@@ -36,5 +36,19 @@
   "item.civilization.hand_drill": "手钻",
   "item.civilization.wood_ash": "草木灰",
   "block.civilization.hearth": "火塘",
-  "tooltip.civilization.firewood_groups": "柴火 %s / 4 组（%s 根）"
+  "tooltip.civilization.firewood_groups": "柴火 %s / 4 组（%s 根）",
+  "block.civilization.cattail_stem": "香蒲茎",
+  "block.civilization.cattail": "香蒲",
+  "block.civilization.tinder_fungus": "火绒菌",
+  "block.civilization.rotted_log": "朽木节",
+  "block.civilization.fallen_branch": "枯枝",
+  "block.civilization.pyrite_rubble": "黄铁矿碎块",
+  "item.civilization.tinder_fungus": "火绒菌",
+  "item.civilization.cattail_head": "香蒲花穗",
+  "item.civilization.cattail_fluff": "香蒲绒",
+  "item.civilization.pyrite": "黄铁矿",
+  "item.civilization.birch_bark": "桦树皮",
+  "item.civilization.fungus_flesh": "火绒菌肉",
+  "item.civilization.amadou": "阿玛杜火绒",
+  "item.civilization.punkwood": "干朽木"
 }

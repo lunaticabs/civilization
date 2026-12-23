@@ -17,6 +17,7 @@ pub const RUBBLE_OUTCROP_TYPE_ID: &str = "civilization:rubble_outcrop";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum RockKind {
+    Pyrite,
     Obsidian,
     Flint,
     Limestone,
@@ -29,6 +30,7 @@ impl RockKind {
         match self {
             Self::Obsidian => "obsidian",
             Self::Flint => "flint",
+            Self::Pyrite => "pyrite",
             Self::Limestone => "limestone",
             Self::Sandstone => "sandstone",
             Self::Basalt => "basalt",
@@ -39,6 +41,7 @@ impl RockKind {
         match value {
             "obsidian" => Some(Self::Obsidian),
             "flint" => Some(Self::Flint),
+            "pyrite" => Some(Self::Pyrite),
             "limestone" => Some(Self::Limestone),
             "sandstone" => Some(Self::Sandstone),
             "basalt" => Some(Self::Basalt),
@@ -50,6 +53,7 @@ impl RockKind {
         match self {
             Self::Obsidian => "civilization:obsidian_rubble",
             Self::Flint => "civilization:flint_rubble",
+            Self::Pyrite => "civilization:pyrite_rubble",
             Self::Limestone => "civilization:limestone_rubble",
             Self::Sandstone => "civilization:sandstone_rubble",
             Self::Basalt => "civilization:basalt_rubble",
@@ -64,6 +68,12 @@ impl RockKind {
                 "minecraft:smooth_basalt",
                 "minecraft:basalt",
                 "minecraft:tuff",
+            ),
+            Self::Pyrite => (
+                "minecraft:tuff",
+                "minecraft:andesite",
+                "minecraft:granite",
+                "minecraft:gravel",
             ),
             Self::Flint => (
                 "minecraft:gravel",
@@ -96,11 +106,12 @@ impl RockKind {
         match self {
             Self::Obsidian | Self::Basalt => (3, 4),
             Self::Limestone | Self::Sandstone => (2, 3),
-            Self::Flint => (1, 2),
+            Self::Flint | Self::Pyrite => (1, 2),
         }
     }
 
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
+        Self::Pyrite,
         Self::Obsidian,
         Self::Flint,
         Self::Limestone,
@@ -112,6 +123,7 @@ impl RockKind {
 #[derive(Clone, Copy, Debug)]
 struct RockPalette {
     rubble: BlockKey,
+    pyrite: BlockKey,
     core: BlockKey,
     secondary: BlockKey,
     accent: BlockKey,
@@ -123,6 +135,7 @@ impl RockPalette {
         let (core, secondary, accent, apron) = kind.rock_palette_ids();
         Self {
             rubble: r.block_key(kind.rubble_block_id()),
+            pyrite: r.block_key(RockKind::Pyrite.rubble_block_id()),
             core: r.block_key(core),
             secondary: r.block_key(secondary),
             accent: r.block_key(accent),
@@ -385,6 +398,7 @@ impl StructurePiece for RubbleOutcropPiece {
                 )
             })
         });
+        let pyrite = context.state(self.palette.pyrite);
         let apron_state = context.state(self.palette.apron);
         let core_state = context.state(self.palette.core);
 
@@ -507,7 +521,14 @@ impl StructurePiece for RubbleOutcropPiece {
                             }
                         };
                         let facing_idx = ((h >> 44) % 4) as usize;
-                        context.set_block(pos, rubble_states[count_idx][facing_idx]);
+                        let pile = if matches!(self.rock, RockKind::Flint | RockKind::Limestone)
+                            && (h >> 48).is_multiple_of(8)
+                        {
+                            pyrite
+                        } else {
+                            rubble_states[count_idx][facing_idx]
+                        };
+                        context.set_block(pos, pile);
                     }
                 }
             }

@@ -3,6 +3,7 @@ mod hearth;
 mod knapping;
 mod outcrop;
 mod rubble;
+mod tinder;
 mod tools;
 
 use mod_api::{
@@ -16,6 +17,24 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    fn register_model_loaders(
+        &self,
+        _: &RegistrationContext,
+        event: &mut mod_api::RegisterModelLoadersEvent<'_>,
+    ) {
+        event.loaders.push(tinder::cap::LOADER.into());
+    }
+
+    fn bake_model_loader(
+        &self,
+        _: &RegistrationContext,
+        event: &mut mod_api::BakeModelLoaderEvent<'_>,
+    ) {
+        if event.loader == tinder::cap::LOADER {
+            tinder::cap::bake(event.quads);
+        }
+    }
+
     fn screen_render_post(
         &self,
         host: &dyn mod_api::ClientHost,
@@ -48,6 +67,7 @@ impl Hooks for Mod {
 
     fn blocks(&self, _context: &RegistrationContext, event: &mut BlocksEvent<'_>) {
         hearth::blocks(event);
+        tinder::blocks(event);
         rubble::declare_blocks(event);
         knapping::declare_blocks(event);
     }
@@ -56,6 +76,7 @@ impl Hooks for Mod {
         rubble::declare_items(event);
         tools::declare_items(event);
         hearth::items(event);
+        tinder::items(event);
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -64,6 +85,7 @@ impl Hooks for Mod {
         knapping::register(r);
         tools::register(r);
         hearth::register(r);
+        tinder::register(r);
     }
 
     fn right_click_block(
@@ -72,7 +94,7 @@ impl Hooks for Mod {
         event: &mut RightClickBlockEvent<'_>,
     ) -> Flow {
         if let HostSide::Server(server) = host.reborrow()
-            && hearth::click(server, event).is_some()
+            && (tinder::click(server, event).is_some() || hearth::click(server, event).is_some())
         {
             *event.use_block = mod_api::TriState::False;
             *event.use_item = mod_api::TriState::False;

@@ -1,0 +1,32 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "mushroom_stem": "minecraft:block/mushroom_stem",
+    "white_wool": "minecraft:block/white_wool",
+    "particle": "minecraft:block/white_wool"
+  },
+  "display": {
+    "gui": {
+      "rotation": [
+        25,
+        330,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "translation": [
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "elements": [
+    {"from":[2,6,5],"to":[13,10,11],"faces":{"north":{"texture":"#white_wool"},"east":{"texture":"#white_wool"},"south":{"texture":"#white_wool"},"west":{"texture":"#white_wool"},"up":{"texture":"#white_wool"},"down":{"texture":"#white_wool"}}},
+    {"from":[5,4,4],"to":[11,12,12],"faces":{"north":{"texture":"#mushroom_stem"},"east":{"texture":"#mushroom_stem"},"south":{"texture":"#mushroom_stem"},"west":{"texture":"#mushroom_stem"},"up":{"texture":"#mushroom_stem"},"down":{"texture":"#mushroom_stem"}},"rotation":{"axis":"z","angle":22.5,"origin":[8,8,8]}},
+    {"from":[10,8,6],"to":[15,11,10],"faces":{"north":{"texture":"#white_wool"},"east":{"texture":"#white_wool"},"south":{"texture":"#white_wool"},"west":{"texture":"#white_wool"},"up":{"texture":"#white_wool"},"down":{"texture":"#white_wool"}},"rotation":{"axis":"z","angle":45,"origin":[11,9,8]}}
+  ]
+}

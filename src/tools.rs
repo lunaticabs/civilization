@@ -77,6 +77,14 @@ struct ToolSpec {
     cutting_speed: Option<f64>,
 }
 
+pub(crate) fn tool_durability(id: &str) -> u32 {
+    TOOL_SPECS
+        .iter()
+        .find(|s| s.id == id)
+        .expect("registered cutting tool")
+        .max_damage as u32
+}
+
 const TOOL_SPECS: &[ToolSpec] = &[
     // Bare flakes (usable directly without handle or cord).
     ToolSpec {

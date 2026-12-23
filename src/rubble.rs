@@ -28,6 +28,14 @@ struct RockDef {
 
 const ROCK_DEFS: &[RockDef] = &[
     RockDef {
+        block_id: "civilization:pyrite_rubble",
+        item_id: "civilization:pyrite",
+        custom_item: true,
+        hardness: 0.25,
+        sounds: "minecraft:stone",
+        map_color: 30,
+    },
+    RockDef {
         block_id: "civilization:obsidian_rubble",
         item_id: "civilization:obsidian_shard",
         custom_item: true,
@@ -533,7 +541,7 @@ fn collect_unique_biomes(groups: &[&[&str]]) -> Vec<String> {
     out
 }
 
-fn add_surface_features(
+pub(crate) fn add_surface_features(
     r: &mut dyn Registrar,
     modifier_id: &str,
     biome_groups: &[&[&str]],
@@ -608,6 +616,12 @@ pub fn register(r: &mut dyn Registrar) {
         "minecraft:river",
     ];
 
+    add_surface_features(
+        r,
+        "pyrite_rubble_common",
+        &[&["minecraft:river", "minecraft:stony_shore"], HILL_BIOMES, MOUNTAIN_BIOMES],
+        "civilization:pyrite_rubble_common",
+    );
     // Horizon's data-pack biome modifier loader requires concrete biome IDs in a list (no `#tags`).
     add_surface_features(
         r,

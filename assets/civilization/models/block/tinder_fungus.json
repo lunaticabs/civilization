@@ -1,0 +1,30 @@
+{
+  "parent": "minecraft:block/block",
+  "loader": "civilization:hoof_fungus",
+  "textures": {
+    "particle": "minecraft:block/mushroom_stem",
+    "cap": "minecraft:block/mushroom_stem",
+    "ring": "minecraft:block/stripped_pale_oak_log",
+    "lip": "minecraft:block/stripped_pale_oak_log",
+    "pores": "minecraft:block/mushroom_stem"
+  },
+  "display": {
+    "gui": {
+      "rotation": [
+        25,
+        330,
+        0
+      ],
+      "scale": [
+        0.91,
+        0.91,
+        0.91
+      ],
+      "translation": [
+        0,
+        1,
+        0
+      ]
+    }
+  }
+}
