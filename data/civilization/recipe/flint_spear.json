@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    "civilization:flint_spearhead",
+    "minecraft:stick",
+    "civilization:fiber_cord"
+  ],
+  "result": {
+    "id": "civilization:flint_spear",
+    "count": 1
+  }
+}

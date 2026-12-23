@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    "civilization:basalt_axe_head",
+    "minecraft:stick",
+    "civilization:fiber_cord"
+  ],
+  "result": {
+    "id": "civilization:basalt_crude_axe",
+    "count": 1
+  }
+}

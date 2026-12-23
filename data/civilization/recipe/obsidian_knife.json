@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    "civilization:obsidian_blade",
+    "minecraft:stick",
+    "civilization:fiber_cord"
+  ],
+  "result": {
+    "id": "civilization:obsidian_knife",
+    "count": 1
+  }
+}

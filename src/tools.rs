@@ -1,0 +1,508 @@
+//! Slice 2: Paleolithic stone tools, fiber/cord, wooden-tool ban, and bare-hand log restriction.
+
+use std::sync::OnceLock;
+
+use mod_api::{
+    BlockDropsEvent, BreakBlockEvent, EntityRef, Flow, Hand, Host, HostSide, Item, ItemDrop,
+    ItemKey, ItemStack, ItemsEvent, LevelHost, LivingRef, PlayerHarvestCheckEvent,
+    PrepareItemCraftEvent, Registrar, ServerHost, Tag, Text,
+};
+
+pub const PLANT_FIBER_ID: &str = "civilization:plant_fiber";
+pub const FIBER_CORD_ID: &str = "civilization:fiber_cord";
+
+const DISABLED_WOODEN_TOOL_RECIPES: &[&str] = &[
+    "wooden_pickaxe",
+    "wooden_axe",
+    "wooden_shovel",
+    "wooden_hoe",
+    "wooden_sword",
+    "wooden_spear",
+];
+
+const FIBER_GRASS_BLOCKS: &[&str] = &[
+    "minecraft:short_grass",
+    "minecraft:tall_grass",
+    "minecraft:fern",
+    "minecraft:large_fern",
+    "minecraft:bush",
+    "minecraft:short_dry_grass",
+    "minecraft:tall_dry_grass",
+];
+
+const FLAKE_IDS: &[&str] = &[
+    "civilization:flint_flake",
+    "civilization:obsidian_flake",
+    "civilization:basalt_flake",
+    "civilization:limestone_flake",
+];
+
+const KNIFE_IDS: &[&str] = &["civilization:flint_knife", "civilization:obsidian_knife"];
+
+const KNOWN_AXE_IDS: &[&str] = &[
+    "civilization:flint_crude_axe",
+    "civilization:obsidian_crude_axe",
+    "civilization:basalt_crude_axe",
+    "minecraft:wooden_axe",
+    "minecraft:copper_axe",
+    "minecraft:stone_axe",
+    "minecraft:iron_axe",
+    "minecraft:golden_axe",
+    "minecraft:diamond_axe",
+    "minecraft:netherite_axe",
+];
+
+struct ToolKeys {
+    air: ItemKey,
+    fiber: ItemKey,
+    stick: ItemKey,
+    flakes: Vec<ItemKey>,
+    knives: Vec<ItemKey>,
+    axes: Vec<ItemKey>,
+}
+
+static TOOL_KEYS: OnceLock<ToolKeys> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct ToolSpec {
+    id: &'static str,
+    template: &'static str,
+    max_damage: i32,
+    attack_damage: f64,
+    attack_speed: f64,
+    /// Optional `#minecraft:mineable/axe` mining speed.
+    axe_speed: Option<f64>,
+    /// Optional cutting speed on leaves/grass/cobweb.
+    cutting_speed: Option<f64>,
+}
+
+const TOOL_SPECS: &[ToolSpec] = &[
+    // Bare flakes (usable directly without handle or cord).
+    ToolSpec {
+        id: "civilization:flint_flake",
+        template: "minecraft:flint",
+        max_damage: 16,
+        attack_damage: 1.0,
+        attack_speed: -1.8,
+        axe_speed: None,
+        cutting_speed: Some(2.0),
+    },
+    ToolSpec {
+        id: "civilization:obsidian_flake",
+        template: "minecraft:flint",
+        max_damage: 10,
+        attack_damage: 1.5,
+        attack_speed: -1.6,
+        axe_speed: None,
+        cutting_speed: Some(2.4),
+    },
+    ToolSpec {
+        id: "civilization:basalt_flake",
+        template: "minecraft:flint",
+        max_damage: 24,
+        attack_damage: 1.0,
+        attack_speed: -2.0,
+        axe_speed: None,
+        cutting_speed: Some(1.6),
+    },
+    ToolSpec {
+        id: "civilization:limestone_flake",
+        template: "minecraft:flint",
+        max_damage: 8,
+        attack_damage: 0.5,
+        attack_speed: -2.0,
+        axe_speed: None,
+        cutting_speed: Some(1.4),
+    },
+    // Hafted knives (head + stick + fiber_cord).
+    ToolSpec {
+        id: "civilization:flint_knife",
+        template: "minecraft:wooden_sword",
+        max_damage: 36,
+        attack_damage: 2.5,
+        attack_speed: -2.0,
+        axe_speed: None,
+        cutting_speed: Some(3.0),
+    },
+    ToolSpec {
+        id: "civilization:obsidian_knife",
+        template: "minecraft:wooden_sword",
+        max_damage: 24,
+        attack_damage: 3.5,
+        attack_speed: -1.9,
+        axe_speed: None,
+        cutting_speed: Some(3.5),
+    },
+    // Hafted spears (head + stick + fiber_cord).
+    ToolSpec {
+        id: "civilization:flint_spear",
+        template: "minecraft:wooden_sword",
+        max_damage: 40,
+        attack_damage: 4.0,
+        attack_speed: -2.6,
+        axe_speed: None,
+        cutting_speed: None,
+    },
+    ToolSpec {
+        id: "civilization:obsidian_spear",
+        template: "minecraft:wooden_sword",
+        max_damage: 28,
+        attack_damage: 5.0,
+        attack_speed: -2.5,
+        axe_speed: None,
+        cutting_speed: None,
+    },
+    // Crude knapped axes (first tools allowed to harvest `#minecraft:logs`).
+    ToolSpec {
+        id: "civilization:flint_crude_axe",
+        template: "minecraft:wooden_axe",
+        max_damage: 32,
+        attack_damage: 3.5,
+        attack_speed: -3.2,
+        axe_speed: Some(2.2),
+        cutting_speed: None,
+    },
+    ToolSpec {
+        id: "civilization:obsidian_crude_axe",
+        template: "minecraft:wooden_axe",
+        max_damage: 18,
+        attack_damage: 4.0,
+        attack_speed: -3.1,
+        axe_speed: Some(2.5),
+        cutting_speed: None,
+    },
+    ToolSpec {
+        id: "civilization:basalt_crude_axe",
+        template: "minecraft:wooden_axe",
+        max_damage: 48,
+        attack_damage: 3.5,
+        attack_speed: -3.3,
+        axe_speed: Some(2.0),
+        cutting_speed: None,
+    },
+];
+
+const SIMPLE_HEAD_IDS: &[&str] = &[
+    "civilization:flint_blade",
+    "civilization:obsidian_blade",
+    "civilization:flint_spearhead",
+    "civilization:obsidian_spearhead",
+    "civilization:flint_axe_head",
+    "civilization:obsidian_axe_head",
+    "civilization:basalt_axe_head",
+];
+
+fn tag_f64(value: f64) -> Tag {
+    Tag::Double(value.to_bits())
+}
+
+fn build_tool_component(spec: &ToolSpec) -> Option<Tag> {
+    let mut rules = Vec::new();
+    if let Some(speed) = spec.axe_speed {
+        rules.push(Tag::compound([
+            ("blocks", Tag::String("#minecraft:mineable/axe".into())),
+            ("correct_for_drops", Tag::Byte(1)),
+            ("speed", Tag::Float((speed as f32).to_bits())),
+        ]));
+    }
+    if let Some(speed) = spec.cutting_speed {
+        rules.push(Tag::compound([
+            ("blocks", Tag::String("minecraft:cobweb".into())),
+            ("correct_for_drops", Tag::Byte(1)),
+            ("speed", Tag::Float(((speed * 2.0) as f32).to_bits())),
+        ]));
+        rules.push(Tag::compound([
+            ("blocks", Tag::String("#minecraft:leaves".into())),
+            ("correct_for_drops", Tag::Byte(1)),
+            ("speed", Tag::Float((speed as f32).to_bits())),
+        ]));
+        rules.push(Tag::compound([
+            ("blocks", Tag::String("#minecraft:sword_efficient".into())),
+            ("correct_for_drops", Tag::Byte(1)),
+            ("speed", Tag::Float((speed as f32).to_bits())),
+        ]));
+    }
+    if rules.is_empty() {
+        return None;
+    }
+    Some(Tag::compound([
+        ("rules", Tag::List(rules)),
+        ("damage_per_block", Tag::Int(1)),
+    ]))
+}
+
+fn build_attr_modifiers(spec: &ToolSpec) -> Tag {
+    Tag::List(vec![
+        Tag::compound([
+            ("type", Tag::String("minecraft:attack_damage".into())),
+            ("id", Tag::String("minecraft:base_attack_damage".into())),
+            ("amount", tag_f64(spec.attack_damage)),
+            ("operation", Tag::String("add_value".into())),
+            ("slot", Tag::String("mainhand".into())),
+        ]),
+        Tag::compound([
+            ("type", Tag::String("minecraft:attack_speed".into())),
+            ("id", Tag::String("minecraft:base_attack_speed".into())),
+            ("amount", tag_f64(spec.attack_speed)),
+            ("operation", Tag::String("add_value".into())),
+            ("slot", Tag::String("mainhand".into())),
+        ]),
+    ])
+}
+
+pub fn declare_items(event: &mut ItemsEvent<'_>) {
+    // Fiber and cord.
+    let mut fiber = Item::new(PLANT_FIBER_ID, "minecraft:wheat_seeds");
+    fiber.max_stack_size = Some(64);
+    event.items.push(fiber);
+
+    let mut cord = Item::new(FIBER_CORD_ID, "minecraft:string");
+    cord.max_stack_size = Some(64);
+    event.items.push(cord);
+
+    // Knapped heads that require hafting.
+    for id in SIMPLE_HEAD_IDS {
+        let mut head = Item::new(*id, "minecraft:flint");
+        head.max_stack_size = Some(16);
+        event.items.push(head);
+    }
+
+    // Usable flakes and assembled tools.
+    for spec in TOOL_SPECS {
+        let mut item = Item::new(spec.id, spec.template);
+        item.max_stack_size = Some(1);
+        item.components.push((
+            "minecraft:max_damage".to_owned(),
+            Some(Tag::Int(spec.max_damage)),
+        ));
+        item.components
+            .push(("minecraft:damage".to_owned(), Some(Tag::Int(0))));
+        item.components.push((
+            "minecraft:attribute_modifiers".to_owned(),
+            Some(build_attr_modifiers(spec)),
+        ));
+        // Strip wooden-tool furnace fuel so flint/obsidian tools don't burn like wood.
+        item.components
+            .push(("minecraft:cooking_fuel".to_owned(), None));
+        if let Some(tool) = build_tool_component(spec) {
+            item.components
+                .push(("minecraft:tool".to_owned(), Some(tool)));
+        }
+        event.items.push(item);
+    }
+}
+
+pub fn register(r: &mut dyn Registrar) {
+    let air = r.item_key("minecraft:air");
+    let fiber = r.item_key(PLANT_FIBER_ID);
+    let stick = r.item_key("minecraft:stick");
+    let _ = r.item_key(FIBER_CORD_ID);
+    let flakes = FLAKE_IDS.iter().map(|id| r.item_key(id)).collect();
+    let knives = KNIFE_IDS.iter().map(|id| r.item_key(id)).collect();
+    let axes = KNOWN_AXE_IDS.iter().map(|id| r.item_key(id)).collect();
+    let _ = TOOL_KEYS.set(ToolKeys {
+        air,
+        fiber,
+        stick,
+        flakes,
+        knives,
+        axes,
+    });
+}
+
+pub fn on_prepare_item_craft(
+    host: &mut dyn ServerHost,
+    event: &mut PrepareItemCraftEvent<'_>,
+) -> Option<ItemStack> {
+    let bare = event
+        .name
+        .strip_prefix("minecraft:")
+        .unwrap_or(event.name);
+    if !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
+        return None;
+    }
+
+    if let Some(player) = host.player(event.player) {
+        if !crate::knapping::is_player_knapping(player.uuid()) {
+            let _ = player.action_bar(
+                host,
+                Text::literal("木质工具已禁用！请捡拾地表碎石，潜行右键地面打制石器"),
+            );
+        }
+    }
+    let keys = TOOL_KEYS.get()?;
+    Some(ItemStack::of(keys.air))
+}
+
+fn is_valid_axe(host: &dyn Host, stack: Option<&ItemStack>) -> bool {
+    let Some(stack) = stack else {
+        return false;
+    };
+    let id = stack.item().id(host);
+    id.ends_with("_crude_axe") || id.ends_with("_axe")
+}
+
+fn is_known_axe_key(key: ItemKey) -> bool {
+    TOOL_KEYS
+        .get()
+        .is_some_and(|keys| keys.axes.contains(&key))
+}
+
+/// Without an axe, logs break slowly (vanilla wrong-tool speed: ~10s) and yield nothing.
+pub fn on_player_harvest_check(mut host: HostSide<'_>, event: &mut PlayerHarvestCheckEvent) {
+    match host.reborrow() {
+        HostSide::Server(server) => {
+            let Some(player) = server.players().acting_player() else {
+                return;
+            };
+            if player.is_creative(server).unwrap_or(false) {
+                return;
+            }
+            let Some(level) = player.level(server) else {
+                return;
+            };
+            let Some(state) = level.block_state(server, event.pos) else {
+                return;
+            };
+            if !server
+                .block_in_tag(state.block(), "minecraft:logs")
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let held = LivingRef::new(player.entity()).hand_item(server, Hand::Main);
+            if !is_valid_axe(server, held.as_ref()) {
+                event.can_harvest = false;
+            }
+        }
+        HostSide::Client(client) => {
+            let Some(player) = client.local_player() else {
+                return;
+            };
+            if player.is_creative(client).unwrap_or(false) {
+                return;
+            }
+            let Some(level) = client.client_session().client_level() else {
+                return;
+            };
+            let Some(state) = level.block_state(client, event.pos) else {
+                return;
+            };
+            if !client
+                .block_in_tag(state.block(), "minecraft:logs")
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let held = LivingRef::new(player.entity()).hand_item(client, Hand::Main);
+            if !is_valid_axe(client, held.as_ref()) {
+                event.can_harvest = false;
+            }
+        }
+    }
+}
+
+/// Allow the log to actually break (never snap back); show one brief hint if not knapping.
+pub fn on_break_block(host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
+    let Some(player) = host.players().acting_player() else {
+        return Flow::Continue;
+    };
+    if player.is_creative(host).unwrap_or(false) {
+        return Flow::Continue;
+    }
+    if !host
+        .block_in_tag(event.state.block(), "minecraft:logs")
+        .unwrap_or(false)
+    {
+        return Flow::Continue;
+    }
+    let held = LivingRef::new(player.entity()).hand_item(host, Hand::Main);
+    if !is_valid_axe(host, held.as_ref()) && !crate::knapping::is_player_knapping(player.uuid()) {
+        let _ = player.action_bar(host, Text::literal("未用斧头砍伐，原木碎裂未掉落"));
+    }
+    Flow::Continue
+}
+
+pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
+    // Strip all drops if a player broke a log without an axe.
+    if event.breaker.is_some()
+        && level
+            .block_in_tag(event.state.block(), "minecraft:logs")
+            .unwrap_or(false)
+    {
+        let used_axe = event.tool.is_some_and(|t| is_known_axe_key(t.item()));
+        if !used_axe {
+            event.drops.clear();
+            event.experience = 0;
+            return;
+        }
+    }
+
+    let Some(tool) = event.tool else {
+        return;
+    };
+    let Some(keys) = TOOL_KEYS.get() else {
+        return;
+    };
+
+    let block_name = level.state_block(event.state).unwrap_or_default();
+    let is_fiber_grass = FIBER_GRASS_BLOCKS.iter().any(|id| *id == block_name);
+    let is_leaves = level
+        .block_in_tag(event.state.block(), "minecraft:leaves")
+        .unwrap_or(false);
+    if !is_fiber_grass && !is_leaves {
+        return;
+    }
+
+    let (fiber_count, stick_chance) = match tool_kind_for_drop(event.breaker_entity, keys, tool) {
+        DropTool::Knife => (2 + ((event.pos.x ^ event.pos.z).unsigned_abs() % 2), 60),
+        DropTool::Flake => (1 + ((event.pos.x ^ event.pos.z).unsigned_abs() % 2), 40),
+        DropTool::Other => return,
+    };
+
+    let drop_pos = [
+        f64::from(event.pos.x) + 0.5,
+        f64::from(event.pos.y) + 0.35,
+        f64::from(event.pos.z) + 0.5,
+    ];
+
+    if is_fiber_grass {
+        if let Some(stack) = ItemStack::new(keys.fiber, fiber_count) {
+            let mut drop = ItemDrop::new(stack, drop_pos, [0.0, 0.14, 0.0], 10);
+            drop.thrower = event.breaker;
+            event.drops.push(drop);
+        }
+    } else if is_leaves {
+        let hash = ((event.pos.x as u64).wrapping_mul(73_856_093))
+            ^ ((event.pos.y as u64).wrapping_mul(19_349_663))
+            ^ ((event.pos.z as u64).wrapping_mul(83_492_791));
+        if hash % 100 < stick_chance {
+            if let Some(stack) = ItemStack::new(keys.stick, 1) {
+                let mut drop = ItemDrop::new(stack, drop_pos, [0.0, 0.14, 0.0], 10);
+                drop.thrower = event.breaker;
+                event.drops.push(drop);
+            }
+        }
+    }
+}
+
+enum DropTool {
+    Flake,
+    Knife,
+    Other,
+}
+
+fn tool_kind_for_drop(
+    _breaker: Option<EntityRef>,
+    keys: &ToolKeys,
+    tool: &ItemStack,
+) -> DropTool {
+    let key = tool.item();
+    if keys.knives.contains(&key) {
+        return DropTool::Knife;
+    }
+    if keys.flakes.contains(&key) {
+        return DropTool::Flake;
+    }
+    DropTool::Other
+}
