@@ -73,9 +73,11 @@ def cattails():
         model("block/cattail_" + stage, parts)
     variants("cattail", [("stage="+s, "cattail_"+s, 0) for s in ("base", "ripe", "picked")])
     item("cattail_head", heads[:2] + [box([5.6, 1, 8.6], [6.4, 9, 9.4], "bamboo_block")])
-    item("cattail_fluff", [box([2, 6, 5], [13, 10, 11], "white_wool"),
-                           box([5, 4, 4], [11, 12, 12], "mushroom_stem", ("z", 22.5, [8]*3)),
-                           box([10, 8, 6], [15, 11, 10], "white_wool", ("z", 45, [11, 9, 8]))])
+    write("models/item/cattail_fluff", {
+        "parent": "minecraft:item/generated",
+        "textures": {"layer0": "civilization:item/cattail_fluff"}})
+    write("items/cattail_fluff", {"model": {"type": "minecraft:model",
+                                         "model": "civilization:item/cattail_fluff"}})
 
 
 def deadwood():
@@ -125,7 +127,12 @@ def pyrite():
         model("block/pyrite_rubble_"+str(i), cubes)
     variants("pyrite_rubble", [(f"count={i},facing={f}", f"pyrite_rubble_{i}", j*90)
                                for i in range(1, 4) for j, f in enumerate(FACES[:4])])
-    item("pyrite", cubes, 1.02, 5)
+    # Rubble is scattered on the ground, but the player grips one nodule.
+    item("pyrite", [
+        box([4, 5, 5], [12, 10, 11], "raw_gold_block", ("y", 22.5, [8]*3)),
+        box([5, 8, 6], [10, 12, 10], "raw_gold_block", ("z", -22.5, [8]*3)),
+        box([8, 6, 4], [11, 9, 7], "yellow_terracotta", ("y", 22.5, [8]*3))
+    ], 1.45)
 
 
 if __name__ == "__main__":

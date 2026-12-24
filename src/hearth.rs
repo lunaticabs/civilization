@@ -1,10 +1,15 @@
 //! Ground firewood doubles as a cutting surface, bundling pile and hearth.
+pub(crate) mod bow;
 pub(crate) mod bundling;
+pub(crate) mod ember;
+pub(crate) mod frame;
 pub(crate) mod remainder;
+pub(crate) mod strike;
 use crate::tinder::{AMADOU, BARK, FLUFF, PUNK};
 use mod_api::*;
 use std::sync::OnceLock;
 
+const IGNITION: i32 = 40;
 const HEARTH: &str = "civilization:hearth";
 const WOOD: &str = "civilization:firewood";
 const BUNDLE: &str = "civilization:firewood_bundle";
@@ -21,6 +26,12 @@ struct Keys {
     tinder: [ItemKey; 4],
     bark: ItemKey,
     ash: ItemKey,
+    board: ItemKey,
+    shaft: BlockKey,
+    winding: BlockKey,
+    drill_smoke: ParticleKey,
+    smoke: ParticleKey,
+    spark: ParticleKey,
 }
 static KEYS: OnceLock<Keys> = OnceLock::new();
 
@@ -36,13 +47,14 @@ pub fn stack_limit(id: &str) -> Option<u32> {
 }
 
 pub fn items(e: &mut ItemsEvent) {
+    bow::items(e);
     for (id, size) in [
         (WOOD, 8),
         (BUNDLE, 1),
         (NEST, 16),
         (DRILL, 1),
         (ASH, 64),
-        ("civilization:fireboard", 8),
+        (bow::BOARD, 8),
     ] {
         let mut item = Item::new(id, "minecraft:stick");
         item.max_stack_size = Some(size);
@@ -52,6 +64,7 @@ pub fn items(e: &mut ItemsEvent) {
     }
 }
 pub fn blocks(e: &mut BlocksEvent) {
+    bow::blocks(e);
     let mut b = Block::new(HEARTH, "minecraft:moss_carpet").with_item(false);
     b.properties = BlockProperties {
         hardness: Some(0.4),
@@ -73,6 +86,16 @@ pub fn blocks(e: &mut BlocksEvent) {
             .map(|stage| {
                 let bounds = match stage {
                     stage if PILES.contains(&stage) => return (stage.into(), pile_shapes(stage)),
+                    "unlit" | "small" | "roaring" => {
+                        return (
+                            stage.into(),
+                            vec![
+                                [0.06, 0., 0.1, 0.94, 0.25, 0.94],
+                                [0.18, 0.25, 0.18, 0.82, 0.52, 0.82],
+                                [0.34, 0.52, 0.34, 0.66, 0.82, 0.66],
+                            ],
+                        );
+                    }
                     "ash" => [0.125, 0., 0.125, 0.875, 0.125, 0.875],
                     _ => [0.0625, 0., 0.0625, 0.9375, 0.3125, 0.9375],
                 };
@@ -96,8 +119,17 @@ pub fn register(r: &mut dyn Registrar) {
         tinder: [NEST, FLUFF, PUNK, AMADOU].map(|id| r.item_key(id)),
         bark: r.item_key(BARK),
         ash: r.item_key(ASH),
+        board: r.item_key(bow::BOARD),
+        shaft: r.block_key("minecraft:stripped_oak_log"),
+        winding: r.block_key("minecraft:sandstone"),
+        drill_smoke: r.particle_key("minecraft:smoke"),
+        spark: r.particle_key("civilization:strike_spark"),
+        smoke: r.particle_key("minecraft:campfire_cosy_smoke"),
     });
+    bow::register(r);
+    ember::register(r);
     bundling::register(r);
+    strike::register(r);
     r.block_part(block, HearthBlock);
     let be = r.block_entity_type(HEARTH).blocks(&[HEARTH]).build();
     let _ = r.block_entity_part(&be, Hearth);
@@ -145,7 +177,8 @@ fn pile_shapes(stage: &str) -> Vec<[f64; 6]> {
 
 // Fuel is stored in tenths of a tick so banking never loses precision.
 const UNIT: i32 = 105 * 20 * 10;
-const HOT: i32 = 45 * 20;
+const HOT: i32 = 30 * 20;
+const EMBER_WARMUP: i32 = 5 * 20;
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 enum Tinder {
     #[default]
@@ -166,7 +199,7 @@ impl Tinder {
         }
     }
     fn sparks(self) -> bool {
-        matches!(self, Self::Punk | Self::Amadou)
+        matches!(self, Self::Fluff | Self::Punk | Self::Amadou)
     }
     fn key(self, k: &Keys) -> Option<ItemKey> {
         k.tinder.get((self as usize).checked_sub(1)?).copied()
@@ -267,13 +300,14 @@ impl Fire {
     fn drill(&mut self, speed: i32) -> bool {
         let rate = match self.tinder {
             Tinder::Nest => 1,
-            Tinder::Fluff => 2,
+            Tinder::Fluff | Tinder::Punk | Tinder::Amadou => 2,
             _ => return false,
         };
         self.ignite(speed, rate)
     }
     fn strike(&mut self, speed: i32) -> bool {
         let rate = match self.tinder {
+            Tinder::Fluff => 2,
             Tinder::Punk => 4,
             Tinder::Amadou => 8,
             _ => return false,
@@ -285,9 +319,25 @@ impl Fire {
             return false;
         }
         self.drill += rate * if self.bark && speed == 1 { 2 } else { speed };
-        if self.drill < 40 {
+        if self.drill < IGNITION {
             return false;
         }
+        self.light(0)
+    }
+    fn light_from_ember(&mut self, id: &str) -> Option<i32> {
+        let warmup = match id {
+            FLUFF | NEST if self.tinder != Tinder::None => HOT,
+            PUNK | AMADOU => EMBER_WARMUP,
+            _ => return None,
+        };
+        self.light(HOT - warmup).then_some(warmup)
+    }
+
+    fn light(&mut self, initial_heat: i32) -> bool {
+        if !(1..=8).contains(&self.wood) || self.fuel != 0 || self.groups != 0 || self.ash != 0 {
+            return false;
+        }
+        self.heat = initial_heat;
         self.fuel = self.wood * UNIT;
         self.wood = 0;
         self.tinder = Tinder::None;
@@ -323,7 +373,7 @@ impl BlockPart for Hearth {}
 impl BlockPart for HearthBlock {
     fn light_emission(&self, h: &dyn Host, e: &mut LightEmissionEvent) -> Option<u8> {
         Some(match e.state.property(&h.block_states(), "stage").ok()?? {
-            "small" => 8,
+            "small" => 3,
             "roaring" => 15,
             "banked" => 3,
             _ => 0,
@@ -334,6 +384,16 @@ impl BlockPart for HearthBlock {
 impl BlockEntityPart for Hearth {
     fn block_entity(&self, _: LevelSide, e: &mut BlockEntityEvent) -> Option<Compound> {
         (e.block == HEARTH).then(|| Fire::default().save())
+    }
+    fn block_entity_update_tag(&self, e: &mut BlockEntityUpdateTagEvent) -> Option<Compound> {
+        let f = Fire::read(&e.entity.nbt);
+        let mut data = Compound::default();
+        data.insert("nest".into(), Tag::Int(f.tinder as i32));
+        data.insert("bark".into(), Tag::Int(f.bark as i32));
+        Some(data)
+    }
+    fn block_entity_submit(&self, _: &dyn ClientHost, e: &mut BlockEntitySubmitEvent) {
+        frame::contents(e);
     }
     fn block_entity_ticks(&self, _: &dyn Host, e: &mut BlockEntityTicksEvent) {
         e.ticks = true;
@@ -346,8 +406,26 @@ impl BlockEntityPart for Hearth {
         }
         let before = f.stage();
         let [x, y, z] = e.pos;
-        let rain = h
-            .level(&f.dimension)
+        let level = h.level(&f.dimension);
+        if !f.banked
+            && let (Some(level), Some(k)) = (level, KEYS.get())
+        {
+            let period = if f.heat < HOT { 5 } else { 22 };
+            let time = level.game_time(h).unwrap_or_default();
+            if (time + i64::from(x) + i64::from(z)).rem_euclid(period) == 0 {
+                let at = [x as f64 + 0.5, y as f64 + 0.34, z as f64 + 0.5];
+                let _ = level.send_particles(
+                    h,
+                    &ParticleOptions::simple(k.smoke),
+                    None,
+                    at,
+                    [0., 0.065, 0.],
+                    1.,
+                    0,
+                );
+            }
+        }
+        let rain = level
             .and_then(|l| l.is_raining_at(h, [x, y + 1, z]))
             .unwrap_or(false);
         f.tick(rain);
@@ -461,6 +539,7 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
     let state = l.block_state(h, pos)?;
     let held = e.click.stack.map(|s| s.item().id(h)).unwrap_or_default();
     let id = held.as_str();
+    let ember_end = e.click.stack.and_then(ember::deadline);
     let sneak = p.entity().is_shift_key_down(h)?;
     let creative = p.is_creative(h)?;
     let living = LivingRef::new(p.entity());
@@ -539,6 +618,15 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             } else {
                 format!("柴火 {}/4 组 | 持 8 根补柴，潜行空手收起", f.groups)
             }
+        } else if f.fuel > 0 && ember_end.is_none() && matches!(id, PUNK | AMADOU) {
+            if ember::wet(h, p, l) {
+                "请先避雨或离开水中再取火种".into()
+            } else {
+                let (stack, seconds) = ember::kindle(e.click.stack?, l.game_time(h)?, id)?;
+                pickup = Some(stack);
+                consume = 1;
+                format!("已取火种，可携带 {seconds} 秒 | 避雨，右键柴堆借火")
+            }
         } else if f.fuel > 0 {
             if id == WOOD && f.fuel <= 7 * UNIT {
                 f.fuel += UNIT;
@@ -564,6 +652,23 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             remove = true;
             f.ash = 0;
             "已收取草木灰".into()
+        } else if let Some(end) = ember_end {
+            if end <= l.game_time(h)? || ember::wet(h, p, l) {
+                consume = 1;
+                if matches!(id, FLUFF | NEST) {
+                    output = Some((k.ash, 1));
+                }
+                "火种已熄灭".into()
+            } else if matches!(id, FLUFF | NEST) && f.tinder == Tinder::None {
+                "先给柴堆加入引火物".into()
+            } else if speed == 0 {
+                weather.into()
+            } else if let Some(ticks) = f.light_from_ember(id) {
+                consume = 1;
+                format!("微火已燃，{} 秒后转为旺火", ticks / 20)
+            } else {
+                "借火需要 1–8 根柴火".into()
+            }
         } else if id == WOOD && f.wood < wood_limit {
             let n = if sneak {
                 e.click.stack?.count() as i32
@@ -603,44 +708,35 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             };
             consume = 1;
             if f.tinder.sparks() {
-                format!("主手黄铁矿、副手燧石，右键敲击 | 环境：{weather}")
+                format!("用火种、手钻，或主手黄铁矿副手燧石敲击 | 环境：{weather}")
             } else {
-                format!("用手钻持续右键 | 环境：{weather}")
+                format!("用手钻或带火种右键 | 环境：{weather}")
             }
         } else if id == BARK && f.tinder != Tinder::None && !f.bark {
             f.bark = true;
             consume = 1;
             "已加桦树皮，可抵消水边潮湿，露天降水仍需遮蔽".into()
         } else if matches!(id, DRILL | "civilization:pyrite") && f.tinder != Tinder::None {
-            let spark = f.tinder.sparks();
+            let spark = id != DRILL;
             if speed == 0 {
                 weather.into()
+            } else if spark && !f.tinder.sparks() {
+                "干草窝用手钻或火种引燃，接火星可用香蒲绒、干朽木或阿玛杜".into()
             } else if spark
-                && (id == DRILL
-                    || !living
-                        .hand_item(h, Hand::Off)
-                        .is_some_and(|s| s.item().id(h) == "minecraft:flint"))
+                && !living
+                    .hand_item(h, Hand::Off)
+                    .is_some_and(|s| s.item().id(h) == "minecraft:flint")
             {
-                "干朽木或阿玛杜需主手黄铁矿、副手燧石".into()
-            } else if !spark && id != DRILL {
-                "干草窝和香蒲绒需用手钻，接火星请用干朽木或阿玛杜".into()
+                "主手黄铁矿、副手燧石，右键敲击".into()
             } else {
-                exhaustion = !spark;
-                let lit = if spark {
-                    f.strike(speed)
+                if spark {
+                    return strike::begin(h, p, pos);
+                }
+                exhaustion = true;
+                if f.drill(speed) {
+                    "微火已燃，30 秒后转为旺火".into()
                 } else {
-                    f.drill(speed)
-                };
-                if lit {
-                    consume = i32::from(spark);
-                    "微火已燃，可添柴养火".into()
-                } else {
-                    let action = if spark {
-                        "敲击取火"
-                    } else {
-                        "钻木取火"
-                    };
-                    format!("{action} {}% | 环境：{weather}", f.drill * 100 / 40)
+                    format!("钻木取火 {}% | 环境：{weather}", f.drill * 100 / IGNITION)
                 }
             }
         } else if id.is_empty() && sneak {
@@ -757,33 +853,81 @@ mod tests {
     }
     #[test]
     fn wild_tinder_routes_and_moisture() {
-        for (tinder, steps) in [
-            (Tinder::Nest, 20),
-            (Tinder::Fluff, 10),
-            (Tinder::Punk, 5),
-            (Tinder::Amadou, 3),
+        for (tinder, drill, strikes) in [
+            (Tinder::Nest, 20, None),
+            (Tinder::Fluff, 10, Some(10)),
+            (Tinder::Punk, 10, Some(5)),
+            (Tinder::Amadou, 10, Some(3)),
         ] {
-            let mut f = Fire {
-                wood: 1,
-                tinder,
-                bark: true,
-                ..Default::default()
-            };
-            assert_eq!(Fire::read(&f.save()), f);
-            assert!(!f.strike(0) && !f.drill(0));
-            for i in 1..=steps {
-                let lit = if tinder.sparks() {
-                    assert!(!f.drill(4));
-                    f.strike(1)
-                } else {
-                    assert!(!f.strike(4));
-                    f.drill(1)
-                };
-                assert_eq!(lit, i == steps);
+            assert_eq!(tinder.sparks(), strikes.is_some());
+            for (method, count) in [
+                (Fire::drill as fn(&mut Fire, i32) -> bool, Some(drill)),
+                (Fire::strike, strikes),
+            ] {
+                for (speed, bark) in [(2, false), (1, true)] {
+                    let mut f = Fire {
+                        wood: 1,
+                        tinder,
+                        bark,
+                        ..Default::default()
+                    };
+                    assert!(!method(&mut f, 0));
+                    assert_eq!(f.drill, 0);
+                    let Some(count) = count else {
+                        assert!(!method(&mut f, 4));
+                        assert_eq!(f.drill, 0);
+                        continue;
+                    };
+                    for i in 1..=count {
+                        f = Fire::read(&f.save());
+                        assert_eq!(method(&mut f, speed), i == count);
+                    }
+                    assert_eq!(f.tinder, Tinder::None);
+                    assert!(!f.bark);
+                    assert_warmup(f, 600);
+                }
             }
-            assert_eq!(f.tinder, Tinder::None);
-            assert!(!f.bark);
+        }
+    }
+
+    fn assert_warmup(mut f: Fire, ticks: i32) {
+        for i in 0..ticks {
             assert_eq!(f.stage(), "small");
+            if i == ticks / 2 {
+                f = Fire::read(&f.save());
+            }
+            f.tick(false);
+        }
+        assert_eq!(f.stage(), "roaring");
+        assert_eq!(f.fuel, UNIT - ticks * 10);
+    }
+
+    #[test]
+    fn warmup_depends_on_the_ember_not_the_hearth_tinder() {
+        for (id, ticks) in [(NEST, 600), (FLUFF, 600), (PUNK, 100), (AMADOU, 100)] {
+            for wood in [0, 9, 32] {
+                let mut fire = Fire {
+                    wood,
+                    tinder: Tinder::Nest,
+                    ..Default::default()
+                };
+                assert_eq!(fire.light_from_ember(id), None);
+            }
+            for tinder in [Tinder::None, Tinder::Nest, Tinder::Amadou] {
+                let mut fire = Fire {
+                    wood: 1,
+                    tinder,
+                    ..Default::default()
+                };
+                if tinder == Tinder::None && matches!(id, NEST | FLUFF) {
+                    assert_eq!(fire.light_from_ember(id), None);
+                    assert_eq!(fire.wood, 1);
+                    continue;
+                }
+                assert_eq!(fire.light_from_ember(id), Some(ticks));
+                assert_eq!(fire.light_from_ember(id), None);
+                assert_warmup(fire, ticks);
+            }
         }
     }
     #[test]
@@ -821,7 +965,7 @@ mod tests {
         assert_eq!(restored, f);
         restored.banked = false;
         assert_eq!(restored.stage(), "roaring");
-        assert_eq!(restored.fuel, 75 * 200);
+        assert_eq!(restored.fuel, 90 * 200);
     }
     #[test]
     fn pile_stages_round_trip() {

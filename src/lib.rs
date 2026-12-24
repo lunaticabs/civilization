@@ -17,12 +17,28 @@ struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
+    fn standalone_models(
+        &self,
+        _: &RegistrationContext,
+        e: &mut mod_api::StandaloneModelsEvent<'_>,
+    ) {
+        e.models.push(hearth::bow::PULLING.into());
+    }
+    fn model_baking_completed(
+        &self,
+        h: &mut dyn mod_api::ClientHost,
+        _: &mut mod_api::ModelBakingCompletedEvent,
+    ) {
+        hearth::bow::resolve_model(h);
+    }
+
     fn register_model_loaders(
         &self,
         _: &RegistrationContext,
         event: &mut mod_api::RegisterModelLoadersEvent<'_>,
     ) {
         event.loaders.push(tinder::cap::LOADER.into());
+        event.loaders.push(hearth::frame::LOADER.into());
     }
 
     fn bake_model_loader(
@@ -32,6 +48,8 @@ impl Hooks for Mod {
     ) {
         if event.loader == tinder::cap::LOADER {
             tinder::cap::bake(event.quads);
+        } else if event.loader == hearth::frame::LOADER {
+            hearth::frame::bake(event.quads);
         }
     }
 
@@ -51,17 +69,52 @@ impl Hooks for Mod {
         knapping::window::click(host, event.button)
     }
 
+    fn living_model_posed(
+        &self,
+        _: &dyn mod_api::LoopContext,
+        e: &mut mod_api::LivingModelPosedEvent,
+    ) {
+        hearth::strike::pose(e);
+    }
+
+    fn render_first_person_body(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        e: &mut mod_api::RenderFirstPersonBodyEvent,
+    ) {
+        hearth::strike::body(e);
+    }
+
+    fn client_disconnecting(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        _: &mut mod_api::ClientDisconnectingEvent,
+    ) {
+        hearth::strike::clear();
+    }
+
+    fn render_hand(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        event: &mut mod_api::RenderHandEvent,
+    ) -> Flow {
+        hearth::strike::render(event)
+    }
+
     fn render_frame_pre(
         &self,
         host: &mut dyn mod_api::ClientHost,
         _event: &mut mod_api::RenderFramePreEvent,
     ) {
+        hearth::strike::frame(host);
         knapping::window::flush(host);
         hearth::remainder::frame(host);
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut mod_api::ServerStoppedEvent) {
         hearth::bundling::reset();
+        hearth::strike::reset();
+        hearth::bow::reset();
         knapping::reset_sessions();
     }
 
@@ -94,7 +147,9 @@ impl Hooks for Mod {
         event: &mut RightClickBlockEvent<'_>,
     ) -> Flow {
         if let HostSide::Server(server) = host.reborrow()
-            && (tinder::click(server, event).is_some() || hearth::click(server, event).is_some())
+            && (tinder::click(server, event).is_some()
+                || hearth::bow::click(server, event).is_some()
+                || hearth::click(server, event).is_some())
         {
             *event.use_block = mod_api::TriState::False;
             *event.use_item = mod_api::TriState::False;
@@ -115,6 +170,8 @@ impl Hooks for Mod {
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut mod_api::ServerTickEvent<'_>) {
         if matches!(event.phase, mod_api::ServerTickPhase::ServerTickEnd { .. }) {
             hearth::bundling::flush(host);
+            hearth::strike::tick(host);
+            hearth::bow::tick(host);
         }
     }
 
@@ -152,8 +209,13 @@ impl Hooks for Mod {
         }
     }
 
-    fn item_tooltip(&self, _: &dyn mod_api::ClientHost, event: &mut mod_api::ItemTooltipEvent<'_>) {
+    fn item_tooltip(
+        &self,
+        host: &dyn mod_api::ClientHost,
+        event: &mut mod_api::ItemTooltipEvent<'_>,
+    ) {
         hearth::bundling::tooltip(event);
+        hearth::ember::tooltip(host, event);
     }
 
     fn container_click(
