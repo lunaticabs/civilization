@@ -20,7 +20,7 @@ const DISABLED_WOODEN_TOOL_RECIPES: &[&str] = &[
     "wooden_spear",
 ];
 
-const FIBER_GRASS_BLOCKS: &[&str] = &[
+pub(crate) const FIBER_GRASS_BLOCKS: &[&str] = &[
     "minecraft:short_grass",
     "minecraft:tall_grass",
     "minecraft:fern",
@@ -86,6 +86,24 @@ pub(crate) fn tool_durability(id: &str) -> u32 {
 }
 
 const TOOL_SPECS: &[ToolSpec] = &[
+    ToolSpec {
+        id: crate::forage::STICK,
+        template: "minecraft:stick",
+        max_damage: 24,
+        attack_damage: 0.,
+        attack_speed: -2.4,
+        axe_speed: None,
+        cutting_speed: None,
+    },
+    ToolSpec {
+        id: crate::forage::HARD,
+        template: "minecraft:stick",
+        max_damage: 48,
+        attack_damage: 2.,
+        attack_speed: -2.4,
+        axe_speed: None,
+        cutting_speed: None,
+    },
     // Bare flakes (usable directly without handle or cord).
     ToolSpec {
         id: "civilization:flint_flake",
@@ -231,6 +249,25 @@ fn build_tool_component(spec: &ToolSpec) -> Option<Tag> {
             ("speed", Tag::Float((speed as f32).to_bits())),
         ]));
     }
+    if matches!(spec.id, crate::forage::STICK | crate::forage::HARD) {
+        let speed: f32 = if spec.id == crate::forage::HARD {
+            6.0
+        } else {
+            5.0
+        };
+        for block in [
+            "civilization:wild_yam_plant",
+            "civilization:wild_taro_plant",
+            "civilization:river_clam_bed",
+            "civilization:cattail_stem",
+        ] {
+            rules.push(Tag::compound([
+                ("blocks", Tag::String(block.into())),
+                ("correct_for_drops", Tag::Byte(1)),
+                ("speed", Tag::Float(speed.to_bits())),
+            ]));
+        }
+    }
     if rules.is_empty() {
         return None;
     }
@@ -325,8 +362,8 @@ pub fn on_prepare_item_craft(
     event: &mut PrepareItemCraftEvent<'_>,
 ) -> Option<ItemStack> {
     let bare = event.name.strip_prefix("minecraft:").unwrap_or(event.name);
-    let campfire = matches!(bare, "campfire" | "soul_campfire");
-    if !campfire && !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
+    let cooking_station = matches!(bare, "campfire" | "soul_campfire" | "furnace" | "smoker");
+    if !cooking_station && !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
         return None;
     }
 
@@ -334,7 +371,7 @@ pub fn on_prepare_item_craft(
         if !crate::knapping::is_player_knapping(player.uuid()) {
             let _ = player.action_bar(
                 host,
-                Text::literal(if campfire {
+                Text::literal(if cooking_station {
                     "请在地面放柴火，加入干草窝后用手钻生火"
                 } else {
                     "木质工具已禁用！请捡拾地表碎石，潜行右键地面打制石器"

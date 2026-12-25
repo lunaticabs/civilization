@@ -1,4 +1,5 @@
 //! Civilization native mod for Horizon (Minecraft 26.3 in Rust).
+mod forage;
 mod hearth;
 mod knapping;
 mod outcrop;
@@ -119,6 +120,7 @@ impl Hooks for Mod {
     }
 
     fn blocks(&self, _context: &RegistrationContext, event: &mut BlocksEvent<'_>) {
+        forage::blocks(event);
         hearth::blocks(event);
         tinder::blocks(event);
         rubble::declare_blocks(event);
@@ -128,6 +130,7 @@ impl Hooks for Mod {
     fn items(&self, _context: &RegistrationContext, event: &mut ItemsEvent<'_>) {
         rubble::declare_items(event);
         tools::declare_items(event);
+        forage::items(event);
         hearth::items(event);
         tinder::items(event);
     }
@@ -137,6 +140,7 @@ impl Hooks for Mod {
         outcrop::register(r);
         knapping::register(r);
         tools::register(r);
+        forage::register(r);
         hearth::register(r);
         tinder::register(r);
     }
@@ -146,8 +150,10 @@ impl Hooks for Mod {
         mut host: HostSide<'_>,
         event: &mut RightClickBlockEvent<'_>,
     ) -> Flow {
+        forage::prevent_planting(event);
         if let HostSide::Server(server) = host.reborrow()
-            && (tinder::click(server, event).is_some()
+            && (forage::click(server, event).is_some()
+                || tinder::click(server, event).is_some()
                 || hearth::bow::click(server, event).is_some()
                 || hearth::click(server, event).is_some())
         {
@@ -235,6 +241,9 @@ impl Hooks for Mod {
     }
 
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
+        if forage::spent_root(host, event) {
+            return Flow::Cancel;
+        }
         tools::on_break_block(host, event)
     }
 
@@ -242,11 +251,16 @@ impl Hooks for Mod {
         tools::on_player_harvest_check(host, event);
     }
 
+    fn data_pack_files(&self, _: &mut dyn ServerHost, event: &mut mod_api::DataPackFilesEvent<'_>) {
+        forage::station_recipes(event);
+    }
+
     fn modify_default_components(
         &self,
         _: &dyn mod_api::DataLoadContext,
         event: &mut mod_api::ModifyDefaultComponentsEvent<'_>,
     ) {
+        forage::defaults(event);
         if let Some(size) = hearth::stack_limit(event.item) {
             event
                 .components
@@ -254,8 +268,22 @@ impl Hooks for Mod {
         }
     }
 
+    fn living_drops(&self, h: &mut dyn ServerHost, e: &mut mod_api::LivingDropsEvent) -> Flow {
+        forage::hunt(h, e);
+        Flow::Continue
+    }
+    fn living_entity_use_item_finish(
+        &self,
+        h: HostSide,
+        e: &mut mod_api::LivingEntityUseItemFinishEvent,
+    ) {
+        if let HostSide::Server(h) = h {
+            let _ = forage::eaten(h, e);
+        }
+    }
     fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
         tools::on_block_drops(level, event);
+        forage::drops(level, event);
         Flow::Continue
     }
 }

@@ -618,6 +618,18 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             } else {
                 format!("柴火 {}/4 组 | 持 8 根补柴，潜行空手收起", f.groups)
             }
+        } else if f.fuel > 0
+            && !f.banked
+            && let Some(stack) = e.click.stack
+            && let Some(result) = crate::forage::roast(h, l, stack, id)
+        {
+            consume = 1;
+            pickup = Some(result);
+            if id == crate::forage::STICK {
+                "掘土棒已炭化".into()
+            } else {
+                "烤好了".into()
+            }
         } else if f.fuel > 0 && ember_end.is_none() && matches!(id, PUNK | AMADOU) {
             if ember::wet(h, p, l) {
                 "请先避雨或离开水中再取火种".into()

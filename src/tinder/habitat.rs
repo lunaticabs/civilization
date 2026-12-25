@@ -10,6 +10,7 @@ struct Wild {
     stem: BlockKey,
     fungus: BlockKey,
     rot: BlockKey,
+    mushroom: BlockKey,
     branch: BlockKey,
     water: BlockKey,
     hosts: [BlockKey; 3],
@@ -21,6 +22,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
         stem: r.block_key(STEM),
         fungus: r.block_key(FUNGUS),
         rot: r.block_key(ROT),
+        mushroom: r.block_key("civilization:wood_mushroom_cluster"),
         branch: r.block_key(BRANCH),
         water: r.block_key("minecraft:water"),
         hosts: [
@@ -311,6 +313,12 @@ impl Patch {
                                 log
                             },
                         );
+                    }
+                    let [a, h, b] = at(1, 0);
+                    let crown = [a, h + 1, b];
+                    if matches!(self.site, Site::Wood) && self.seed & 8 == 0 && clear(c, crown) {
+                        let cluster = c.state_with(self.wild.mushroom, &[]);
+                        c.set_block(crown, cluster);
                     }
                     if fungus && let Some(j) = host {
                         let f = match (east, j) {

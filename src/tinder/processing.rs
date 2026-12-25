@@ -1,4 +1,4 @@
-//! Two shapeless recipes. The tool stays in its own grid cell with one point of wear.
+//! Shapeless recipes. The tool stays in its own grid cell with one point of wear.
 use super::*;
 
 struct Process {
@@ -9,7 +9,7 @@ struct Process {
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    let blades = crate::tools::FLAKE_IDS
+    let blades: Vec<_> = crate::tools::FLAKE_IDS
         .iter()
         .chain(crate::tools::KNIFE_IDS)
         .map(|id| (r.item_key(id), crate::tools::tool_durability(id)))
@@ -18,6 +18,18 @@ pub(super) fn register(r: &mut dyn Registrar) {
         .map(|id| (r.item_key(id), 16))
         .to_vec();
     for (input, output, tools, hammer) in [
+        (
+            "minecraft:stick",
+            crate::forage::STICK,
+            blades.clone(),
+            false,
+        ),
+        (
+            "civilization:hazelnut",
+            "civilization:roasted_hazelnut",
+            stones.clone(),
+            true,
+        ),
         (FUNGUS, FLESH, blades, false),
         (FLESH, AMADOU, stones, true),
     ] {
