@@ -1,12 +1,13 @@
 //! Slice 2: Paleolithic stone tools, fiber/cord, wooden-tool ban, and bare-hand log restriction.
 
 use crate::lang::tr;
+use crate::trees::growth::{SMALL, YOUNG};
 use std::sync::OnceLock;
 
 use mod_api::{
-    BlockDropsEvent, BreakBlockEvent, EntityRef, Flow, Hand, Host, HostSide, Item, ItemDrop,
-    ItemKey, ItemStack, ItemsEvent, LevelHost, LivingRef, PlayerHarvestCheckEvent,
-    PrepareItemCraftEvent, Registrar, ServerHost, Tag,
+    BlockDropsEvent, BreakBlockEvent, Flow, Hand, Host, HostSide, Item, ItemDrop, ItemKey,
+    ItemStack, ItemsEvent, LevelHost, LivingRef, PlayerHarvestCheckEvent, PrepareItemCraftEvent,
+    Registrar, ServerHost, Tag,
 };
 
 pub const PLANT_FIBER_ID: &str = "civilization:plant_fiber";
@@ -180,7 +181,7 @@ const TOOL_SPECS: &[ToolSpec] = &[
         axe_speed: None,
         cutting_speed: None,
     },
-    // Crude knapped axes (first tools allowed to harvest `#minecraft:logs`).
+    // Crude knapped axes cut small trees and process loose logs.
     ToolSpec {
         id: "civilization:flint_crude_axe",
         template: "minecraft:wooden_axe",
@@ -458,6 +459,14 @@ pub fn on_break_block(host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>
     if player.is_creative(host).unwrap_or(false) {
         return Flow::Continue;
     }
+    if event.state.block().id(host) == SMALL {
+        let held = LivingRef::new(player.entity()).hand_item(host, Hand::Main);
+        if !held.is_some_and(|t| is_known_axe_key(t.item())) {
+            let _ = player.action_bar(host, tr("action.civilization.small_tree"));
+            return Flow::Cancel;
+        }
+        return Flow::Continue;
+    }
     if !host
         .block_in_tag(event.state.block(), "minecraft:logs")
         .unwrap_or(false)
@@ -490,23 +499,47 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
         return;
     };
     let block_name = level.state_block(event.state).unwrap_or_default();
+    if matches!(block_name, YOUNG | SMALL) {
+        // Only the segment cut by the player pays out. Support changes, including
+        // the other segments disappearing, have no breaker and yield nothing.
+        event.drops.clear();
+        event.experience = 0;
+        if event.breaker.is_some() {
+            let count = if block_name == YOUNG {
+                1
+            } else if event.tool.is_some_and(|t| is_known_axe_key(t.item())) {
+                2
+            } else {
+                return;
+            };
+            // Sticks have a stack limit of one.
+            for _ in 0..count {
+                add_drop(event, keys.stick, 1);
+            }
+            add_drop(event, keys.wood, count);
+        }
+        return;
+    }
     let is_fiber_grass = FIBER_GRASS_BLOCKS.contains(&block_name);
     let is_leaves = level
         .block_in_tag(event.state.block(), "minecraft:leaves")
         .unwrap_or(false);
 
     let kind = if is_leaves && crate::trees::early_decay(level, event) {
-        DropTool::Flake
+        DropSource::Felling
     } else {
         event
             .tool
-            .map(|tool| tool_kind_for_drop(event.breaker_entity, keys, tool))
-            .unwrap_or(DropTool::Other)
+            .map(|tool| drop_source(keys, tool))
+            .unwrap_or(DropSource::Other)
     };
-    let cutting = !matches!(kind, DropTool::Other);
+    let cutting = !matches!(kind, DropSource::Other);
     if is_leaves && cutting {
-        // Roll firewood once, independently of saplings, fruit and other loot.
-        event.drops.retain(|drop| drop.stack.item() != keys.stick);
+        // A flake must not turn a vanilla stick roll into firewood.
+        // Leave saplings, fruit and the rest of the loot table alone.
+        event
+            .drops
+            .retain(|drop| !matches_leaf_wood(drop.stack.item(), keys));
     } else if is_leaves
         || matches!(
             block_name,
@@ -523,16 +556,13 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
         return;
     }
     let (item, count) = if is_leaves {
-        let count = roll_leaves(
-            [event.pos.x, event.pos.y, event.pos.z],
-            matches!(kind, DropTool::Knife),
-        );
+        let count = roll_leaves([event.pos.x, event.pos.y, event.pos.z], kind);
         if count == 0 {
             return;
         }
         (keys.wood, count)
     } else {
-        let base = if matches!(kind, DropTool::Knife) {
+        let base = if matches!(kind, DropSource::Knife) {
             2
         } else {
             1
@@ -542,6 +572,10 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
             base + (event.pos.x ^ event.pos.z).unsigned_abs() % 2,
         )
     };
+    add_drop(event, item, count);
+}
+
+fn add_drop(event: &mut BlockDropsEvent<'_>, item: ItemKey, count: u32) {
     let drop_pos = [
         f64::from(event.pos.x) + 0.5,
         f64::from(event.pos.y) + 0.35,
@@ -555,54 +589,54 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
     }
 }
 
-fn roll_leaves(pos: [i32; 3], knife: bool) -> u32 {
+fn matches_leaf_wood(key: ItemKey, keys: &ToolKeys) -> bool {
+    key == keys.stick || key == keys.wood
+}
+fn roll_leaves(pos: [i32; 3], source: DropSource) -> u32 {
     use std::hash::{BuildHasher, RandomState};
-    leaf_yield(RandomState::new().hash_one(pos), knife)
+    leaf_yield(RandomState::new().hash_one(pos), source)
 }
 
 // The animated canopy rolls Block.getDrops without firing a break event.
-pub(crate) fn apply_flake_drops(pos: [i32; 3], loot: &mut Vec<ItemStack>) {
+pub(crate) fn apply_canopy_drops(pos: [i32; 3], loot: &mut Vec<ItemStack>) {
     let Some(keys) = TOOL_KEYS.get() else { return };
-    loot.retain(|stack| stack.item() != keys.stick);
-    if roll_leaves(pos, false) > 0 {
+    loot.retain(|stack| !matches_leaf_wood(stack.item(), keys));
+    if roll_leaves(pos, DropSource::Felling) > 0 {
         loot.push(ItemStack::of(keys.wood));
     }
 }
 
-fn leaf_yield(roll: u64, knife: bool) -> u32 {
-    u32::from(knife) + (roll & 1) as u32
+fn leaf_yield(roll: u64, source: DropSource) -> u32 {
+    match source {
+        DropSource::Knife => 1 + (roll & 1) as u32,
+        DropSource::Felling => (roll & 1) as u32,
+        DropSource::Flake | DropSource::Other => 0,
+    }
 }
 
 #[test]
-fn flakes_drop_one_half_the_time_and_knives_keep_their_bonus() {
-    for knife in [false, true] {
-        let base = u32::from(knife);
-        for count in [base, base + 1] {
-            assert_eq!(
-                (0..256).filter(|&r| leaf_yield(r, knife) == count).count(),
-                128
-            );
-        }
+fn flakes_never_yield_leaf_wood_and_felling_is_distinct_from_pruning() {
+    for roll in 0..256 {
+        assert_eq!(leaf_yield(roll, DropSource::Flake), 0);
+        assert_eq!(leaf_yield(roll, DropSource::Felling), (roll % 2) as u32);
+        assert_eq!(leaf_yield(roll, DropSource::Knife), 1 + (roll % 2) as u32);
     }
 }
 
-enum DropTool {
+enum DropSource {
     Flake,
     Knife,
+    Felling,
     Other,
 }
 
-fn tool_kind_for_drop(_breaker: Option<EntityRef>, keys: &ToolKeys, tool: &ItemStack) -> DropTool {
+fn drop_source(keys: &ToolKeys, tool: &ItemStack) -> DropSource {
     let key = tool.item();
     if keys.knives.contains(&key) {
-        return DropTool::Knife;
+        return DropSource::Knife;
     }
     if keys.flakes.contains(&key) {
-        return DropTool::Flake;
+        return DropSource::Flake;
     }
-    DropTool::Other
-}
-
-pub(crate) fn flake_key() -> Option<ItemKey> {
-    TOOL_KEYS.get()?.flakes.first().copied()
+    DropSource::Other
 }

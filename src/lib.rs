@@ -47,6 +47,14 @@ impl Hooks for Mod {
         hearth::bow::resolve_model(h);
     }
 
+    fn register_block_tint_sources(
+        &self,
+        _: &RegistrationContext,
+        event: &mut mod_api::RegisterBlockTintSourcesEvent<'_>,
+    ) {
+        trees::growth::tints(event);
+    }
+
     fn register_entity_layers(
         &self,
         _: &RegistrationContext,
@@ -183,6 +191,7 @@ impl Hooks for Mod {
         forage::blocks(event);
         hearth::blocks(event);
         tinder::blocks(event);
+        trees::growth::blocks(event);
         rubble::declare_blocks(event);
         knapping::declare_blocks(event);
     }
@@ -193,6 +202,7 @@ impl Hooks for Mod {
 
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         trees::chop::register(r);
+        trees::growth::register(r);
         trees::fall::register(r);
         rubble::register(r);
         outcrop::register(r);
@@ -245,12 +255,21 @@ impl Hooks for Mod {
     ) {
         trees::chop::progress(h, e);
     }
+    fn block_grow_feature(
+        &self,
+        l: &mut dyn mod_api::LevelRandomHost,
+        e: &mut mod_api::BlockGrowFeatureEvent<'_>,
+    ) -> Flow {
+        trees::growth::intercept(l, e);
+        Flow::Continue
+    }
     fn block_changed_by(&self, l: &dyn LevelHost, e: &mut mod_api::BlockChangedByEvent) {
         trees::placed::changed(l, e);
     }
     fn level_tick_post(&self, host: HostSide, e: &mut mod_api::LevelTickPostEvent) {
         if let HostSide::Server(h) = host {
             trees::placed::commit(h, e.level);
+            trees::growth::tick(h, e.level);
         }
     }
     fn block_tool_modification(
@@ -460,7 +479,11 @@ impl Hooks for Mod {
 
     fn item_crafted(&self, h: &mut dyn ServerHost, e: &mut mod_api::ItemCraftedEvent<'_>) {
         let id = e.stack.item().id(h);
-        if id.starts_with("civilization:")
+        if e.recipe == "civilization:whittle_stick" && id == "minecraft:stick" {
+            if let Some(p) = h.player(e.player) {
+                journal::master(h, p, &id);
+            }
+        } else if id.starts_with("civilization:")
             && let Some(p) = h.player(e.player)
         {
             if id == "civilization:firewood" {

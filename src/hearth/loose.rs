@@ -40,30 +40,9 @@ pub(super) fn blocks(e: &mut BlocksEvent) {
 }
 
 pub(super) fn set(h: &mut dyn ServerHost, l: LevelRef, pos: [i32; 3], count: u8) -> Option<bool> {
-    if count == 0 {
-        return Some(l.remove_block(h, pos, false));
+    if !(1..=MAX).contains(&count) {
+        return Some(false);
     }
     let state = h.block_state_id(&format!("{ID}[count={count}]"))?;
     Some(l.set_block(h, pos, state, BlockUpdateFlags::CLIENTS) == Ok(true))
-}
-
-pub(super) fn cut(n: u8, tool: &str) -> Option<u8> {
-    if tool.ends_with("_axe") {
-        Some(n.min(MAX))
-    } else if crate::tools::FLAKE_IDS.contains(&tool) {
-        Some(1)
-    } else {
-        None
-    }
-}
-
-#[test]
-fn one_stick_per_branch() {
-    for n in 1..=MAX {
-        assert_eq!(cut(n, "civilization:flint_crude_axe"), Some(n));
-        assert_eq!(cut(n, "civilization:flint_flake"), Some(1));
-        for other in ["civilization:flint_knife", NEST, BUNDLE, PUNK, bow::BOW] {
-            assert_eq!(cut(n, other), None);
-        }
-    }
 }

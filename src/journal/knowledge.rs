@@ -53,7 +53,11 @@ impl Guide {
         match self.topic {
             "carry" | "borrow" => matches!(id, HEARTH | tinder::AMADOU | tinder::PUNK),
             "bank" | "food" => id == HEARTH,
-            "wood" => matches!(id, STICK | WOOD) || tools::FLAKE_IDS.contains(&id),
+            "wood" => {
+                matches!(id, STICK | WOOD)
+                    || tools::FLAKE_IDS.contains(&id)
+                    || tools::KNIFE_IDS.contains(&id)
+            }
             _ => false,
         }
     }
@@ -196,7 +200,6 @@ impl Book {
                 }
                 "hits" => ("shape", Some(Stone), knapped && has(raw)),
                 "grass" => ("grass", None, cutter && !has(FIBER)),
-                "whittle" => ("whittle", None, has(WOOD) && self.any(tools::FLAKE_IDS)),
                 "split" => ("split", None, ready),
                 "strip" => ("strip", None, ready),
                 "dig" => (
@@ -216,6 +219,7 @@ impl Book {
                 "unpack" => ("unpack", None, ready),
                 "crush" if raw == "civilization:hazelnut" => ("nut", None, has(raw)),
                 "crush" => ("pound", None, has(raw)),
+                "cut" if product == STICK => ("whittle", None, ready),
                 "cut" if product == forage::STICK => ("digging", None, ready),
                 "cut" if product == cooking::SPIT => (
                     "skewer",

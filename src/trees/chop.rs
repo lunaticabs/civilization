@@ -3,7 +3,8 @@
 use super::*;
 use crate::stance::Task::Chop;
 
-const TICKS: f32 = 100.;
+const SMALL_TICKS: f32 = 40.;
+const ADULT_TICKS: f32 = 100.;
 const PERIOD: f32 = 20.;
 const IMPACT: f32 = 16.;
 const CUT_HEIGHT: f32 = 0.48;
@@ -17,17 +18,41 @@ struct Check {
 }
 static CHECKS: Mutex<Vec<Check>> = Mutex::new(vec![]);
 
-fn target(h: &mut dyn Host, entity: EntityRef, pos: Pos, client: bool) -> Option<(LevelRef, i64)> {
+enum Target {
+    TooHard,
+    Cut(Cut),
+}
+
+struct Cut {
+    state: BlockState,
+    now: i64,
+    ticks: f32,
+    radius: f32,
+}
+
+fn target(h: &mut dyn Host, entity: EntityRef, pos: Pos, client: bool) -> Option<Target> {
     let l = entity.level(h)?;
     let state = l.block_state(h, pos)?;
-    if !h.block_in_tag(state.block(), "minecraft:logs")? {
+    let small = state.block().id(h) == growth::SMALL;
+    if !small && !h.block_in_tag(state.block(), "minecraft:logs")? {
         return None;
     }
     let held = LivingRef::new(entity).hand_item(h, Hand::Main)?;
-    if !held.item().id(h).ends_with("_axe") {
+    let tool = held.item().id(h);
+    if !tool.ends_with("_axe") {
         return None;
     }
     let now = l.game_time(h)?;
+    if small {
+        let states = h.block_states();
+        let part = state.property(&states, "part").ok()??;
+        return Some(Target::Cut(Cut {
+            state,
+            now,
+            ticks: SMALL_TICKS,
+            radius: growth::radius(growth::SMALL, part) as f32,
+        }));
+    }
     let id = entity.id();
     let known = CHECKS
         .lock()
@@ -55,7 +80,18 @@ fn target(h: &mut dyn Host, entity: EntityRef, pos: Pos, client: bool) -> Option
         });
         tree
     });
-    tree.then_some((l, now))
+    if !tree {
+        return None;
+    }
+    if !can_fell(&tool) {
+        return Some(Target::TooHard);
+    }
+    Some(Target::Cut(Cut {
+        state,
+        now,
+        ticks: ADULT_TICKS,
+        radius: 0.5,
+    }))
 }
 
 // PlayerRef::break_canceled synchronously re-enters break_block. The upper
@@ -85,7 +121,12 @@ pub fn allow(h: &mut dyn ServerHost, pos: Pos, start: bool) -> Option<bool> {
     if !needs_reach(p.uuid(), pos, start) || p.is_creative(h)? || p.is_spectator(h)? {
         return None;
     }
-    target(h, p.entity(), pos, false)?;
+    if matches!(target(h, p.entity(), pos, false)?, Target::TooHard) {
+        if start {
+            let _ = p.action_bar(h, crate::lang::tr("action.civilization.adult_tree"));
+        }
+        return Some(false);
+    }
     Some(if start {
         Chop.start(h, p, pos)
     } else {
@@ -112,17 +153,20 @@ pub fn speed(host: HostSide, e: &mut PlayerBreakSpeedEvent) -> Option<()> {
             (h, entity, false)
         }
     };
-    let (l, now) = target(h, entity, e.pos, client)?;
+    let Target::Cut(cut) = target(h, entity, e.pos, client)? else {
+        e.new_speed = 0.;
+        return Some(());
+    };
     if !Chop.close(entity.position(h)?, e.pos) {
         e.new_speed = 0.;
         return Some(());
     }
-    let hardness = h.block_states().destroy_speed(l.block_state(h, e.pos)?)?;
+    let hardness = h.block_states().destroy_speed(cut.state)?;
     // A harvestable block accumulates speed / hardness / 30 each tick.
     // Avoid an extra tick from adding 0.01 in single precision.
-    e.new_speed = (hardness * 30. / TICKS * 1.0001).min(e.new_speed);
+    e.new_speed = (hardness * 30. / cut.ticks * 1.0001).min(e.new_speed);
     if client {
-        track(h, entity, e.pos, now, true);
+        track(h, entity, e.pos, cut, true);
     }
     Some(())
 }
@@ -133,13 +177,15 @@ struct Swing {
     left: bool,
     local: bool,
     start: i64,
+    radius: f32,
     last: i64,
     age: f32,
     material: Option<(String, u32)>,
     motion: Option<(Stroke, ItemStack)>,
 }
 static SWINGS: Mutex<Vec<Swing>> = Mutex::new(vec![]);
-fn track(h: &dyn Host, entity: EntityRef, pos: Pos, now: i64, local: bool) {
+fn track(h: &dyn Host, entity: EntityRef, pos: Pos, cut: Cut, local: bool) {
+    let now = cut.now;
     let id = entity.id();
     let mut list = SWINGS.lock().unwrap();
     if let Some(s) = list.iter_mut().find(|s| {
@@ -155,6 +201,7 @@ fn track(h: &dyn Host, entity: EntityRef, pos: Pos, now: i64, local: bool) {
         left: entity.main_arm(h) == Some(MainHand::Left),
         local,
         start: now,
+        radius: cut.radius,
         last: now,
         age: 0.,
         material: None,
@@ -173,9 +220,9 @@ pub fn progress(h: &mut dyn ClientHost, e: &ClientBreakProgressEvent) {
     }
     let pos = [e.pos.x, e.pos.y, e.pos.z];
     if let Some(entity) = h.entity(id)
-        && let Some((_, now)) = target(h, entity, pos, true)
+        && let Some(Target::Cut(cut)) = target(h, entity, pos, true)
     {
-        track(h, entity, pos, now, false);
+        track(h, entity, pos, cut, false);
     }
 }
 
@@ -186,6 +233,8 @@ pub fn reset() {
 static CHIP: std::sync::OnceLock<ParticleKey> = std::sync::OnceLock::new();
 pub fn register(r: &mut dyn Registrar) {
     r.block_part_tag("minecraft:logs", Bark);
+    let small = r.block_key(growth::SMALL);
+    r.block_part(small, Bark);
     let _ = CHIP.set(r.particle_key("minecraft:block"));
 }
 struct Bark;
@@ -250,7 +299,7 @@ pub fn frame(h: &mut dyn ClientHost, partial: f32) {
         }
         let prev = s.age;
         s.age = (now - s.start) as f32 + partial;
-        let mut stroke = stroke(s.age, s.left, s.pos, feet);
+        let mut stroke = stroke(s.age, s.left, s.pos, feet, s.radius);
         stroke.first = s.local && h.camera_type().is_first_person();
         s.motion = Some((stroke, axe));
         if ((prev - IMPACT) / PERIOD).floor() < ((s.age - IMPACT) / PERIOD).floor() {
@@ -308,11 +357,11 @@ struct Stroke {
     turn: f32,
     tilt: f32,
 }
-fn stroke(age: f32, left: bool, pos: Pos, [x, y, z]: [f64; 3]) -> Stroke {
+fn stroke(age: f32, left: bool, pos: Pos, [x, y, z]: [f64; 3], radius: f32) -> Stroke {
     let dx = (pos[0] as f64 + 0.5 - x) as f32;
     let dz = (pos[2] as f64 + 0.5 - z) as f32;
     let yaw = (-dx).atan2(dz);
-    let reach = dx.hypot(dz) * (1. - 0.5 / dx.abs().max(dz.abs()).max(0.5));
+    let reach = dx.hypot(dz) * (1. - radius / dx.abs().max(dz.abs()).max(radius));
     let height = (pos[1] as f64 - y) as f32 + CUT_HEIGHT;
     let side = if left { -1. } else { 1. };
     let t = age % PERIOD;
@@ -505,7 +554,7 @@ mod tests {
         for n in 0..5 {
             let t = PERIOD * n as f32 + IMPACT;
             for left in [true, false] {
-                let sample = |tick| stroke(tick, left, [0, 1, 0], [0.5, 0., 2.5]);
+                let sample = |tick| stroke(tick, left, [0, 1, 0], [0.5, 0., 2.5], 0.5);
                 let s = sample(t);
                 assert_eq!((sample(t - 6.5).turn - s.turn).abs(), 180.);
                 assert_eq!((s.hit, s.tilt), (1., 0.));
@@ -521,13 +570,15 @@ mod tests {
     fn cut_tracks_near_face_and_target_height() {
         for feet in [[0.5, 0., 2.], [2.5, 0., -1.5], [-3., 0., 0.5], [1., 0., 3.]] {
             for y in 0..3 {
-                let s = stroke(IMPACT, false, [0, y, 0], feet);
-                let (sn, cs) = s.yaw.sin_cos();
-                let x = feet[0] as f32 - sn * s.reach;
-                let z = feet[2] as f32 + cs * s.reach;
-                assert!(((x - 0.5).abs().max((z - 0.5).abs()) - 0.5).abs() < 0.0001);
-                assert!((s.grip[2] + 0.47 - s.reach).abs() < 0.0001);
-                assert_eq!(s.grip[1], y as f32 + CUT_HEIGHT);
+                for radius in [0.5, 0.25, 0.1875, 0.125] {
+                    let s = stroke(IMPACT, false, [0, y, 0], feet, radius);
+                    let (sn, cs) = s.yaw.sin_cos();
+                    let x = feet[0] as f32 - sn * s.reach;
+                    let z = feet[2] as f32 + cs * s.reach;
+                    assert!(((x - 0.5).abs().max((z - 0.5).abs()) - radius).abs() < 0.0001);
+                    assert!((s.grip[2] + 0.47 - s.reach).abs() < 0.0001);
+                    assert_eq!(s.grip[1], y as f32 + CUT_HEIGHT);
+                }
             }
         }
     }

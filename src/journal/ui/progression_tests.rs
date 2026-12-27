@@ -136,6 +136,33 @@ fn a_gift_is_not_mastery_and_alternate_hammers_stay_hidden() {
     assert!(!j.can_link("civilization:basalt_chunk"));
 }
 #[test]
+fn whittling_uses_two_crafting_slots_and_requires_a_cutting_tool() {
+    use crate::tools::{FLAKE_IDS, KNIFE_IDS};
+    let wood = "civilization:firewood";
+    let stick = "minecraft:stick";
+    for &tool in FLAKE_IDS.iter().chain(KNIFE_IDS) {
+        let j = notes(&[wood, tool, stick], &[], &[]);
+        let guide = j.guides.iter().find(|g| g.topic == "whittle").unwrap();
+        assert!(guide.ready && !guide.done);
+        let m = guide.recipe().unwrap();
+        assert!(m.crafting());
+        assert_eq!(m.grid(), [Some((0, 1)), Some((1, 1)), None, None]);
+        assert!(m.inputs[0].has(wood) && m.inputs[1].has(tool));
+        assert!(m.outputs[0].has(stick));
+        assert_eq!(m.outputs[0].count, 1);
+    }
+    let axe = notes(&[wood, "civilization:flint_crude_axe"], &[], &[]);
+    assert!(!has(&axe, "whittle"));
+    let crafted = notes(&[wood, FLAKE], &[stick], &[]);
+    assert!(
+        crafted
+            .guides
+            .iter()
+            .any(|g| g.topic == "whittle" && g.done)
+    );
+}
+
+#[test]
 fn answers_distinguish_the_tool_from_the_workpiece_in_both_languages() {
     let wood = "civilization:firewood";
     let mut j = notes(

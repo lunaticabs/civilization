@@ -216,12 +216,6 @@ fn build() -> Vec<Method> {
         0,
     );
     add(
-        vec![one("civilization:firewood"), choice(tools::FLAKE_IDS)],
-        vec![one("minecraft:stick")],
-        "whittle",
-        0,
-    );
-    add(
         vec![choice(tools::KNIFE_IDS)],
         vec![one("civilization:birch_bark")],
         "strip",
@@ -284,6 +278,11 @@ fn build() -> Vec<Method> {
 // The native compiler stages src/ alone. The tests compare this index with every
 // bundled shapeless recipe, including stack counts and the cutting tools tag.
 const CRAFTING: &[(&str, u32, &[&str])] = &[
+    (
+        "minecraft:stick",
+        1,
+        &["civilization:firewood", "#civilization:cutting_tools"],
+    ),
     (
         "civilization:basalt_crude_axe",
         1,
@@ -537,7 +536,7 @@ mod tests {
     fn all_special_methods_can_be_looked_up() {
         let count = |a: &[&str]| methods().iter().filter(|m| a.contains(&m.action)).count();
         assert_eq!(count(&["hits"]), 11);
-        assert_eq!(count(&["crush", "cut", "pack", "unpack", "harden"]), 8);
+        assert_eq!(count(&["crush", "cut", "pack", "unpack", "harden"]), 9);
         assert_eq!(
             methods()
                 .iter()

@@ -181,7 +181,7 @@ def deadwood():
                         box([10, 6, 4], [14, 8, 12], "stripped_birch_log")])
     model("block/fallen_branch", [box([1, 0, 6], [15, 2, 8], "spruce_log"),
                                   box([6, .2, 6], [13, 1.7, 7.5], "oak_log", ("y", -45, [6, 1, 7]))])
-    variants("fallen_branch", [("", "fallen_branch", 0)])
+    variants("fallen_branch", [(f"facing={f}", "fallen_branch", i*90) for i, f in enumerate(FACES[:4])])
 
 
 def pyrite():

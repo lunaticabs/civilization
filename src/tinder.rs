@@ -12,7 +12,7 @@ const HEAD: &str = "civilization:cattail_head";
 pub const FLUFF: &str = "civilization:cattail_fluff";
 const FUNGUS: &str = "civilization:tinder_fungus";
 const ROT: &str = "civilization:rotted_log";
-const BRANCH: &str = "civilization:fallen_branch";
+pub(crate) const BRANCH: &str = "civilization:fallen_branch";
 pub const FLESH: &str = "civilization:fungus_flesh";
 pub const AMADOU: &str = "civilization:amadou";
 pub const BARK: &str = "civilization:birch_bark";
@@ -26,15 +26,8 @@ pub fn items(e: &mut ItemsEvent) {
         e.items.push(item);
     }
 }
-// The thin lip projects further than the crown. Rotate both with the model.
-fn fungus_outline() -> BlockShapes {
-    let mut boxes = [
-        [0., 5.5, 10., 16., 8., 16.],
-        [3., 5., 6., 13., 8., 10.],
-        [2., 8., 8., 14., 10., 16.],
-        [3., 10., 11., 12., 11.5, 16.],
-        [4., 11.5, 13., 10., 12.5, 16.],
-    ];
+// Keep the hit outline aligned with the rotation of the model.
+fn facing_outline<const N: usize>(mut boxes: [[f64; 6]; N]) -> BlockShapes {
     let mut values = std::collections::BTreeMap::new();
     for facing in FACINGS {
         values.insert(
@@ -56,7 +49,7 @@ pub fn blocks(e: &mut BlocksEvent) {
         (STEM, "stage", &["root", "stem"][..]),
         (FUNGUS, "facing", &FACINGS[..]),
         (ROT, "axis", &["y", "x", "z"][..]),
-        (BRANCH, "", &[][..]),
+        (BRANCH, "facing", &FACINGS[..]),
     ] {
         let solid = id == ROT;
         let mut b = Block::new(
@@ -101,8 +94,19 @@ pub fn blocks(e: &mut BlocksEvent) {
             b.shapes = Some(match id {
                 STEM => shape(vec![[0.22, 0., 0.25, 0.78, 1., 0.75]]),
                 CAT => shape(vec![[0.14, 0., 0.14, 0.86, 1., 0.86]]),
-                FUNGUS => fungus_outline(),
-                _ => shape(vec![[0., 0., 0.32, 1., 0.16, 0.81]]),
+                FUNGUS => facing_outline([
+                    [0., 5.5, 10., 16., 8., 16.],
+                    [3., 5., 6., 13., 8., 10.],
+                    [2., 8., 8., 14., 10., 16.],
+                    [3., 10., 11., 12., 11.5, 16.],
+                    [4., 11.5, 13., 10., 12.5, 16.],
+                ]),
+                BRANCH => facing_outline([
+                    [0.5, 0., 5.5, 15.5, 2.5, 8.5],
+                    [6., 0., 8.5, 10., 2., 10.5],
+                    [8., 0., 10.5, 12., 2., 12.5],
+                ]),
+                _ => unreachable!(),
             });
         }
         e.blocks.push(b);

@@ -20,12 +20,12 @@ const WOOD: &str = "civilization:firewood";
 const BUNDLE: &str = "civilization:firewood_bundle";
 pub(crate) const NEST: &str = "civilization:tinder_nest";
 const ASH: &str = "civilization:wood_ash";
+#[cfg(test)]
 const STICK: &str = "minecraft:stick";
 struct Keys {
     block: BlockKey,
     loose: BlockKey,
     wood: ItemKey,
-    stick: ItemKey,
     cord: ItemKey,
     bundle: ItemKey,
     tinder: [ItemKey; 4],
@@ -159,7 +159,6 @@ pub fn register(r: &mut dyn Registrar) {
         block,
         loose: r.block_key(loose::ID),
         wood: r.item_key(WOOD),
-        stick: r.item_key(STICK),
         cord: r.item_key(crate::tools::FIBER_CORD_ID),
         bundle: r.item_key(BUNDLE),
         tinder: [NEST, FLUFF, PUNK, AMADOU].map(|id| r.item_key(id)),
@@ -655,16 +654,6 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             }
             consume = 1;
             msg = Text::translate("action.civilization.wood.loose", vec![number(n + 1)]);
-        } else if let Some(count) = loose::cut(n, id) {
-            if !loose::set(h, l, pos, n - count)? {
-                return Some(());
-            }
-            wear = true;
-            for _ in 0..count {
-                let _ = l.pop_resource(h, pos, ItemStack::of(k.stick));
-            }
-            crate::journal::master(h, p, STICK);
-            msg = Text::translate("action.civilization.wood.sticks", vec![number(count)]);
         } else {
             msg = Text::translate("action.civilization.wood.hint", vec![number(n)]);
         }

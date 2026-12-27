@@ -240,6 +240,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(special, 7);
+        assert_eq!(special, 8);
     }
 }

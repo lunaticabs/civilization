@@ -1,6 +1,7 @@
 //! Infer a tree from a bounded snapshot before changing any of its neighbours.
 pub(crate) mod chop;
 pub(crate) mod fall;
+pub(crate) mod growth;
 pub(crate) mod placed;
 use mod_api::*;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -21,6 +22,10 @@ enum Cell {
     Unknown,
 }
 use Cell::*;
+
+fn can_fell(tool: &str) -> bool {
+    tool.ends_with("_axe") && !(tool.starts_with("civilization:") && tool.ends_with("_crude_axe"))
+}
 
 fn species(id: &str) -> Option<&str> {
     let name = id.strip_prefix("minecraft:")?;
@@ -150,10 +155,19 @@ pub fn standing(h: &mut dyn Host, l: LevelRef, pos: Pos, state: BlockState) -> b
         return false;
     }
     // Don't split a potentially living tree across an unloaded chunk boundary.
-    scan(pos, &mut read).is_none_or(|s| s.crown)
+    scan(pos, &mut read).is_none_or(|s| s.standing())
 }
 
 impl Stand {
+    // Removing the leaves should not turn a full trunk into loose firewood.
+    // The snapshot already excludes player-placed logs.
+    fn standing(&self) -> bool {
+        self.crown
+            || self.roots.iter().any(|&[x, y, z]| {
+                self.logs.contains(&[x, y + 1, z]) && self.logs.contains(&[x, y + 2, z])
+            })
+    }
+
     // The four columns of a large trunk share one root. Otherwise every grounded
     // column is a competing trunk, even when two crowns touch diagonally.
     fn base(&self, p: Pos) -> Pos {
@@ -258,6 +272,7 @@ static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
 pub fn reset() {
     placed::reset();
+    growth::reset();
     PENDING.lock().unwrap().clear();
 }
 
@@ -327,8 +342,7 @@ pub fn tick(h: &mut dyn ServerHost) {
         let p = h
             .player(job.player)
             .filter(|p| p.level(h) == Some(l) && p.is_spectator(h) == Some(false));
-        if let (Some(p), Some(key)) = (p, crate::tools::flake_key()) {
-            let flake = ItemStack::of(key);
+        if let Some(p) = p {
             for (pos, original) in job.leaves {
                 let Some(s) = l.block_state(h, pos) else {
                     continue;
@@ -348,11 +362,10 @@ pub fn tick(h: &mut dyn ServerHost) {
                 if p.may_interact(h, pos) == Some(true)
                     && p.break_canceled(h, pos) == Some(false)
                     && l.block_state(h, pos) == Some(s)
-                    && let Ok(Some(mut loot)) =
-                        l.block_drops(h, pos, Some(&flake), Some(p.entity()))
+                    && let Ok(Some(mut loot)) = l.block_drops(h, pos, None, Some(p.entity()))
                     && l.remove_block(h, pos, false)
                 {
-                    crate::tools::apply_flake_drops(pos, &mut loot);
+                    crate::tools::apply_canopy_drops(pos, &mut loot);
                     job.tree.add(h, pos, s, loot);
                 }
             }
@@ -369,7 +382,7 @@ pub fn fell(h: &mut dyn ServerHost, e: &PlayerDestroyedBlockEvent) -> Option<()>
         return None;
     }
     let axe = LivingRef::new(p.entity()).hand_item(h, Hand::Main)?;
-    if !axe.item().id(h).ends_with("_axe") {
+    if !can_fell(&axe.item().id(h)) {
         return None;
     }
     let l = p.level(h)?;
@@ -445,6 +458,16 @@ pub fn fell(h: &mut dyn ServerHost, e: &PlayerDestroyedBlockEvent) -> Option<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn knapped_axes_do_not_fell_adult_trees() {
+        for material in ["flint", "basalt", "obsidian"] {
+            assert!(!can_fell(&format!("civilization:{material}_crude_axe")));
+        }
+        assert!(!can_fell("civilization:flint_knife"));
+        assert!(can_fell("minecraft:stone_axe"));
+        assert!(can_fell("minecraft:iron_axe"));
+    }
+
     fn world(blocks: HashMap<Pos, Cell>) -> impl FnMut(Pos) -> Cell {
         move |p| {
             blocks
@@ -562,6 +585,16 @@ mod tests {
             })
             .collect();
         assert_eq!(lost, [[1, 0, 0], [2, 0, 0], [3, 0, 0]]);
+    }
+
+    #[test]
+    fn stripped_crown_still_leaves_a_standing_trunk_but_a_fallen_log_is_loose() {
+        let trunk = (0..5).map(|y| ([0, y, 0], Log)).collect();
+        assert!(scan([0, 2, 0], &mut world(trunk)).unwrap().standing());
+        let fallen = (0..5).map(|x| ([x, 0, 0], Log)).collect();
+        assert!(!scan([2, 0, 0], &mut world(fallen)).unwrap().standing());
+        let stump = HashMap::from([([0, 0, 0], Log), ([0, 1, 0], Log)]);
+        assert!(!scan([0, 0, 0], &mut world(stump)).unwrap().standing());
     }
 
     #[test]

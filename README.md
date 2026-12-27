@@ -21,6 +21,8 @@ Wooden tool recipes are disabled. Look for loose stones first.
 3. **Open the Field Journal.** Press **J** in your survival inventory. Read a clue, reveal the full method or pause and rotate a 3D demonstration. The skill tree records what you learn by doing. Reading an entry alone gives no progress.
 4. **Light a hearth.** Craft a hearth from four pieces of firewood. Gather cattail fluff for tinder. Use a bow drill or strike flint against pyrite. Cook in the ashes, on wooden spits or on a stone griddle. When you see steam, collect your meal before it burns.
 
+In the development build, right-click a fallen branch with an empty hand to collect firewood. Place one piece of firewood and a stone flake or knife in separate crafting slots to make a stick. You can also snap a two-block young tree by hand for one stick. A knapped axe can cut a three-block small tree for two sticks and two pieces of firewood. Mature trees require a stronger axe. [See the same forest before and after generation changes](docs/trees.md).
+
 ## Installation
 
 The [0.1.0 release](https://github.com/lunaticabs/civilization/releases/tag/v0.1.0) contains a single native source package, `civilization-0.1.0.hmod`. It has no other mod dependencies. Follow [Horizon registry submission #4191](https://github.com/horizon-rust/horizon-mods/pull/4191) for listing status.
