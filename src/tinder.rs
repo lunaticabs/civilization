@@ -1,7 +1,7 @@
 //! Wild tinder sources. A cattail has one or two submerged stems and two aerial segments.
 pub(crate) mod cap;
 mod habitat;
-mod processing;
+pub(crate) mod processing;
 use crate::rubble::FACINGS;
 use mod_api::*;
 use std::sync::OnceLock;
@@ -31,8 +31,9 @@ fn fungus_outline() -> BlockShapes {
     let mut boxes = [
         [0., 5.5, 10., 16., 8., 16.],
         [3., 5., 6., 13., 8., 10.],
-        [2., 8., 10., 14., 10., 16.],
-        [5., 10., 13., 11., 11., 16.],
+        [2., 8., 8., 14., 10., 16.],
+        [3., 10., 11., 12., 11.5, 16.],
+        [4., 11.5, 13., 10., 12.5, 16.],
     ];
     let mut values = std::collections::BTreeMap::new();
     for facing in FACINGS {
@@ -54,7 +55,7 @@ pub fn blocks(e: &mut BlocksEvent) {
         (CAT, "stage", &["base", "ripe", "picked"][..]),
         (STEM, "stage", &["root", "stem"][..]),
         (FUNGUS, "facing", &FACINGS[..]),
-        (ROT, "axis", &["x", "z"][..]),
+        (ROT, "axis", &["y", "x", "z"][..]),
         (BRANCH, "", &[][..]),
     ] {
         let solid = id == ROT;
@@ -169,9 +170,15 @@ impl BlockPart for Attached {
             FUNGUS => {
                 let facing = l.state_property(e.state, "facing")?;
                 let [dx, dz] = OFFSETS[FACINGS.iter().position(|f| *f == facing)?];
-                e.neighbour_pos.x == e.pos.x - dx
+                // Override moss carpet's floor check. Only the trunk behind
+                // the fungus supports it, even when the block below changes.
+                if e.neighbour_pos.x == e.pos.x - dx
                     && e.neighbour_pos.z == e.pos.z - dz
                     && !l.state_block(e.neighbour)?.ends_with("_log")
+                {
+                    return l.block_state_id("minecraft:air");
+                }
+                return Some(e.state);
             }
             BRANCH => {
                 dy == -1
@@ -200,10 +207,7 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
     let mut pos = e.click.pos;
     let state = h.block_state_string(l.block_state(h, pos)?)?;
     let id = state.split('[').next()?;
-    if !matches!(id, CAT | STEM | FUNGUS | BRANCH | "minecraft:birch_log")
-        || p.is_spectator(h)?
-        || !p.may_interact(h, pos)?
-    {
+    if p.is_spectator(h)? || !p.may_interact(h, pos)? {
         return None;
     }
     let key = match id {
@@ -237,14 +241,21 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
         }
         _ => {
             let tool = e.click.stack?.item().id(h);
-            if !crate::tools::FLAKE_IDS.contains(&tool.as_str())
-                && !crate::tools::KNIFE_IDS.contains(&tool.as_str())
+            if !crate::tools::KNIFE_IDS.contains(&tool.as_str()) {
+                return None;
+            }
+            let name = id.strip_prefix("minecraft:")?;
+            if name.starts_with("stripped_")
+                || !(name.ends_with("_log")
+                    || name.ends_with("_wood")
+                    || name.ends_with("_stem")
+                    || name.ends_with("_hyphae")
+                    || name == "bamboo_block")
             {
                 return None;
             }
-            let stripped = h.block_state_id(
-                &state.replace("minecraft:birch_log", "minecraft:stripped_birch_log"),
-            )?;
+            let stripped =
+                h.block_state_id(&state.replacen("minecraft:", "minecraft:stripped_", 1))?;
             if !l
                 .set_block(
                     h,
@@ -259,6 +270,19 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             if !p.is_creative(h)? {
                 LivingRef::new(p.entity()).hurt_and_break(h, EquipmentSlot::MainHand, 1);
             }
+            let [x, y, z] = pos.map(|v| v as f64 + 0.5);
+            let _ = l.play_sound(
+                h,
+                "minecraft:item.axe.strip",
+                [x, y, z],
+                SoundSource::Blocks,
+                1.,
+                1.,
+            );
+            if id != "minecraft:birch_log" {
+                return Some(());
+            }
+            crate::journal::practice(h, p, "strip");
             k.bark
         }
     };

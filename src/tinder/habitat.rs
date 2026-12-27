@@ -11,10 +11,8 @@ struct Wild {
     fungus: BlockKey,
     rot: BlockKey,
     mushroom: BlockKey,
-    branch: BlockKey,
     water: BlockKey,
     hosts: [BlockKey; 3],
-    spruce: BlockKey,
 }
 pub(super) fn register(r: &mut dyn Registrar) {
     let wild = Wild {
@@ -23,7 +21,6 @@ pub(super) fn register(r: &mut dyn Registrar) {
         fungus: r.block_key(FUNGUS),
         rot: r.block_key(ROT),
         mushroom: r.block_key("civilization:wood_mushroom_cluster"),
-        branch: r.block_key(BRANCH),
         water: r.block_key("minecraft:water"),
         hosts: [
             "minecraft:birch_log",
@@ -31,7 +28,6 @@ pub(super) fn register(r: &mut dyn Registrar) {
             "minecraft:dark_oak_log",
         ]
         .map(|s| r.block_key(s)),
-        spruce: r.block_key("minecraft:spruce_log"),
     };
     r.register_structure_type("civilization:wild_tinder", wild);
     r.register_feature_type("civilization:trunk_fungus", vec![], wild);
@@ -265,94 +261,69 @@ impl Patch {
             c.set_block([a, y + 1, b], ripe);
         }
     }
-    fn logs(&self, c: &mut dyn PieceContext) {
+    fn stump(&self, c: &mut dyn PieceContext) {
         let [x, y, z] = self.pos;
-        let fungus = matches!(self.site, Site::Fungus);
-        let wood = if fungus {
-            self.wild.hosts[(self.seed as usize / 8) % 3]
-        } else {
-            self.wild.spruce
-        };
-        // Try successively shorter level runs in both orientations. Never bridge air.
-        for len in (3..=3 + (self.seed % 4) as i32).rev() {
-            for offset in [0, -1, 1, -2, 2, -3, 3] {
-                for axis in 0..2 {
-                    let east = (axis + self.seed / 4).is_multiple_of(2);
-                    let (dx, dz) = if east { (1, 0) } else { (0, 1) };
-                    let (a, b) = (x + offset * dz, z + offset * dx);
+        // Search outward within the chunk, leaving one cell for the cap.
+        for radius in 0i32..=3 {
+            for dx in -radius..=radius {
+                for dz in -radius..=radius {
+                    if dx.abs().max(dz.abs()) != radius {
+                        continue;
+                    }
+                    let (a, b) = (x + dx, z + dz);
                     let Some(h) = c.height(SURFACE, a, b) else {
                         continue;
                     };
-                    if (h - y).abs() > 3 {
+                    if (h - y).abs() > 3 || !ground(c, [a, h, b]) {
                         continue;
                     }
-                    let at = |i: i32, j: i32| {
-                        [
-                            a + (i - len / 2) * dx + j * dz,
-                            h,
-                            b + (i - len / 2) * dz + j * dx,
-                        ]
-                    };
-                    if !(0..len).all(|i| ground(c, at(i, 0)) && clear(c, at(i, 0))) {
+                    let layers = stump_layers([a, h, b], self.seed, |p| clear(c, p));
+                    if layers.is_empty() {
                         continue;
                     }
-                    let side = if self.seed & 128 == 0 { 1 } else { -1 };
-                    let host = [side, -side].into_iter().find(|j| clear(c, at(0, *j)));
-                    if fungus && host.is_none() {
-                        continue;
+                    let log = c.state_with(self.wild.rot, &[("axis", "y")]);
+                    let crown = [a, h + layers.len() as i32, b];
+                    for (trunk, cap, side) in layers {
+                        c.set_block(trunk, log);
+                        let fungus = c.state_with(self.wild.fungus, &[("facing", FACINGS[side])]);
+                        c.set_block(cap, fungus);
                     }
-                    let props = [("axis", if east { "x" } else { "z" })];
-                    let log = c.state_with(wood, &props);
-                    let rot = c.state_with(self.wild.rot, &props);
-                    for i in 0..len {
-                        c.set_block(
-                            at(i, 0),
-                            if i == 1 || (len >= 5 && i == len - 2) {
-                                rot
-                            } else {
-                                log
-                            },
-                        );
-                    }
-                    let [a, h, b] = at(1, 0);
-                    let crown = [a, h + 1, b];
                     if matches!(self.site, Site::Wood) && self.seed & 8 == 0 && clear(c, crown) {
                         let cluster = c.state_with(self.wild.mushroom, &[]);
                         c.set_block(crown, cluster);
-                    }
-                    if fungus && let Some(j) = host {
-                        let f = match (east, j) {
-                            (true, 1) => "south",
-                            (true, _) => "north",
-                            (false, 1) => "east",
-                            _ => "west",
-                        };
-                        let cap = c.state_with(self.wild.fungus, &[("facing", f)]);
-                        c.set_block(at(0, j), cap);
-                    }
-                    let branch = c.state(self.wild.branch);
-                    for i in [1, len - 1] {
-                        let p = at(i, -side);
-                        if ground(c, p) && clear(c, p) {
-                            c.set_block(p, branch);
-                        }
-                    }
-                    if self.seed & 16 != 0 {
-                        let mut p = at(len + 1, 0);
-                        let stump = c.state(wood);
-                        if ground(c, p) && clear(c, p) {
-                            c.set_block(p, stump);
-                            p[1] += 1;
-                            if self.seed & 32 != 0 && clear(c, p) {
-                                c.set_block(p, stump);
-                            }
-                        }
                     }
                     return;
                 }
             }
         }
     }
+}
+
+// One shelf per layer. Prefer a different side above, but allow a narrow gap.
+fn stump_layers(
+    [x, y, z]: Pos,
+    seed: u32,
+    mut free: impl FnMut(Pos) -> bool,
+) -> Vec<(Pos, Pos, usize)> {
+    let mut layers = Vec::with_capacity(2);
+    let mut start = (seed as usize >> 1) % 4;
+    for level in 0..=(seed & 1) as i32 {
+        let trunk = [x, y + level, z];
+        if !free(trunk) {
+            break;
+        }
+        let Some((cap, side)) = (0..4).find_map(|i| {
+            let side = (start + i) % 4;
+            let [dx, dz] = OFFSETS[side];
+            let cap = [x + dx, y + level, z + dz];
+            free(cap).then_some((cap, side))
+        }) else {
+            break;
+        };
+        layers.push((trunk, cap, side));
+        start = (side + 1) % 4;
+    }
+    layers
 }
 impl StructurePiece for Patch {
     fn bounding_box(&self) -> BoundingBox {
@@ -362,12 +333,12 @@ impl StructurePiece for Patch {
             let (a, b) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
             return BoundingBox::new([a, y - 2, b], [a + 15, y + 1, b + 15]);
         }
-        BoundingBox::new([x - 5, y - 3, z - 5], [x + 5, y + 5, z + 5])
+        BoundingBox::new([x - 4, y - 3, z - 4], [x + 4, y + 4, z + 4])
     }
     fn post_process(&self, c: &mut dyn PieceContext) -> Result<(), StructureError> {
         match self.site {
             Site::Shore => self.reeds(c),
-            _ => self.logs(c),
+            _ => self.stump(c),
         }
         Ok(())
     }
@@ -463,4 +434,33 @@ fn cattail_beds_stop_at_sixty_connected_columns() {
                 .any(|[a, _, b]| (a - x).abs() + (b - z).abs() == 1)
         );
     }
+}
+
+#[test]
+fn stumps_have_one_outward_cap_per_layer() {
+    for seed in 0..8 {
+        let layers = stump_layers([3, 60, 7], seed, |_| true);
+        assert_eq!(layers.len(), 1 + seed as usize % 2);
+        for (i, &(trunk, cap, side)) in layers.iter().enumerate() {
+            let [dx, dz] = OFFSETS[side];
+            assert_eq!(trunk, [3, 60 + i as i32, 7]);
+            assert_eq!(cap, [3 + dx, trunk[1], 7 + dz]);
+            if i > 0 {
+                assert_ne!(side, layers[0].2);
+            }
+        }
+    }
+}
+
+#[test]
+fn stumps_avoid_obstructions() {
+    let base = [0, 60, 0];
+    assert!(stump_layers(base, 1, |p| p == base).is_empty());
+    assert!(stump_layers(base, 1, |p| p != base).is_empty());
+    let short = stump_layers(base, 1, |p| p != [0, 61, 0] && p != [0, 60, -1]);
+    assert_eq!(short, [(base, [1, 60, 0], 1)]);
+    assert_eq!(
+        stump_layers(base, 1, |p| p[1] == 60 || p == [0, 61, 0]).len(),
+        1
+    );
 }

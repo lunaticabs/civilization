@@ -15,6 +15,12 @@
     "stage=ash": {
       "model": "civilization:block/hearth_ash"
     },
+    "stage=coals": {
+      "model": "civilization:block/hearth_coals"
+    },
+    "stage=hot_ash": {
+      "model": "civilization:block/hearth_hot_ash"
+    },
     "stage=stack_1": {
       "model": "civilization:block/firewood_1"
     },

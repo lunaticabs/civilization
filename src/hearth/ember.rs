@@ -121,7 +121,7 @@ impl ItemPart for Ember {
                 _ => return,
             };
             let _ = p.set_inventory_slot(h, slot, residue(e.stack));
-            let _ = p.action_bar(h, Text::literal("随身火种已熄灭"));
+            let _ = p.action_bar(h, tr("action.civilization.ember_out"));
         } else if e.selected && (end - now) % 20 == 0 {
             let _ = p.action_bar(h, countdown(end, now));
         }

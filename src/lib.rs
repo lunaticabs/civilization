@@ -1,17 +1,29 @@
-//! Civilization native mod for Horizon (Minecraft 26.3 in Rust).
+//! Civilization native mod for Horizon (Minecraft 26.4.1 in Rust).
 mod forage;
 mod hearth;
+mod journal;
 mod knapping;
+mod lang;
 mod outcrop;
 mod rubble;
+mod stance;
 mod tinder;
 mod tools;
+mod trees;
 
 use mod_api::{
     self, BlockDropsEvent, BlocksEvent, BreakBlockEvent, Flow, Hooks, HostSide, ItemsEvent,
     LevelHost, PlayerDestroyedBlockEvent, PlayerHarvestCheckEvent, PrepareItemCraftEvent,
     Registrar, RegistrationContext, RightClickBlockEvent, ServerHost,
 };
+
+fn declare_items(event: &mut ItemsEvent<'_>) {
+    rubble::declare_items(event);
+    tools::declare_items(event);
+    forage::items(event);
+    hearth::items(event);
+    tinder::items(event);
+}
 
 #[derive(Default)]
 struct Mod;
@@ -23,6 +35,8 @@ impl Hooks for Mod {
         _: &RegistrationContext,
         e: &mut mod_api::StandaloneModelsEvent<'_>,
     ) {
+        trees::fall::models(e);
+        hearth::cooking::models(e);
         e.models.push(hearth::bow::PULLING.into());
     }
     fn model_baking_completed(
@@ -33,6 +47,14 @@ impl Hooks for Mod {
         hearth::bow::resolve_model(h);
     }
 
+    fn register_entity_layers(
+        &self,
+        _: &RegistrationContext,
+        e: &mut mod_api::RegisterEntityLayersEvent,
+    ) {
+        trees::chop::layers(e.layers);
+    }
+
     fn register_model_loaders(
         &self,
         _: &RegistrationContext,
@@ -40,6 +62,7 @@ impl Hooks for Mod {
     ) {
         event.loaders.push(tinder::cap::LOADER.into());
         event.loaders.push(hearth::frame::LOADER.into());
+        event.loaders.push(hearth::firewood::LOADER.into());
     }
 
     fn bake_model_loader(
@@ -51,6 +74,8 @@ impl Hooks for Mod {
             tinder::cap::bake(event.quads);
         } else if event.loader == hearth::frame::LOADER {
             hearth::frame::bake(event.quads);
+        } else if event.loader == hearth::firewood::LOADER {
+            hearth::firewood::bake(event.model, event.quads);
         }
     }
 
@@ -60,6 +85,7 @@ impl Hooks for Mod {
         event: &mut mod_api::ScreenRenderPostEvent<'_>,
     ) {
         knapping::window::draw(host, event.draw);
+        journal::draw(host, event.screen, event.draw);
     }
 
     fn screen_mouse_button_pressed_pre(
@@ -67,6 +93,9 @@ impl Hooks for Mod {
         host: &dyn mod_api::ClientHost,
         event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
+        if journal::click(host, event.screen, event.button, event.modifiers) {
+            return Flow::Cancel;
+        }
         knapping::window::click(host, event.button)
     }
 
@@ -75,6 +104,7 @@ impl Hooks for Mod {
         _: &dyn mod_api::LoopContext,
         e: &mut mod_api::LivingModelPosedEvent,
     ) {
+        trees::chop::pose(e);
         hearth::strike::pose(e);
     }
 
@@ -83,6 +113,7 @@ impl Hooks for Mod {
         _: &dyn mod_api::ClientHost,
         e: &mut mod_api::RenderFirstPersonBodyEvent,
     ) {
+        trees::chop::body(e);
         hearth::strike::body(e);
     }
 
@@ -91,6 +122,7 @@ impl Hooks for Mod {
         _: &dyn mod_api::ClientHost,
         _: &mut mod_api::ClientDisconnectingEvent,
     ) {
+        journal::reset();
         hearth::strike::clear();
     }
 
@@ -99,20 +131,48 @@ impl Hooks for Mod {
         _: &dyn mod_api::ClientHost,
         event: &mut mod_api::RenderHandEvent,
     ) -> Flow {
+        if trees::chop::active(event.render.player_entity_id as u32) {
+            return Flow::Cancel;
+        }
         hearth::strike::render(event)
+    }
+
+    fn play_sound(&self, _: &dyn mod_api::LoopContext, e: &mut mod_api::PlaySoundEvent) {
+        trees::chop::sound(e);
     }
 
     fn render_frame_pre(
         &self,
         host: &mut dyn mod_api::ClientHost,
-        _event: &mut mod_api::RenderFramePreEvent,
+        event: &mut mod_api::RenderFramePreEvent,
     ) {
+        trees::chop::frame(host, event.world_partial_tick);
         hearth::strike::frame(host);
         knapping::window::flush(host);
         hearth::remainder::frame(host);
+        journal::frame(host);
     }
 
+    fn render_level_stage(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        e: &mut mod_api::RenderLevelStageEvent<'_>,
+    ) {
+        trees::fall::render(e);
+    }
+    fn client_level_unload(
+        &self,
+        _: &mut dyn mod_api::ClientHost,
+        _: &mut mod_api::ClientLevelUnloadEvent<'_>,
+    ) {
+        trees::chop::reset();
+        trees::fall::clear();
+    }
+    fn server_stopping(&self, h: &mut dyn ServerHost, _: &mut mod_api::ServerStoppingEvent) {
+        trees::flush(h);
+    }
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut mod_api::ServerStoppedEvent) {
+        trees::reset();
         hearth::bundling::reset();
         hearth::strike::reset();
         hearth::bow::reset();
@@ -128,14 +188,12 @@ impl Hooks for Mod {
     }
 
     fn items(&self, _context: &RegistrationContext, event: &mut ItemsEvent<'_>) {
-        rubble::declare_items(event);
-        tools::declare_items(event);
-        forage::items(event);
-        hearth::items(event);
-        tinder::items(event);
+        declare_items(event);
     }
 
-    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        trees::chop::register(r);
+        trees::fall::register(r);
         rubble::register(r);
         outcrop::register(r);
         knapping::register(r);
@@ -143,6 +201,7 @@ impl Hooks for Mod {
         forage::register(r);
         hearth::register(r);
         tinder::register(r);
+        journal::register(r);
     }
 
     fn right_click_block(
@@ -165,16 +224,61 @@ impl Hooks for Mod {
         knapping::on_right_click_block(&mut host, event)
     }
 
+    fn left_click_block(
+        &self,
+        h: &mut dyn ServerHost,
+        e: &mut mod_api::LeftClickBlockEvent,
+    ) -> Flow {
+        if trees::chop::allow(h, e.pos, true) == Some(false) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+    fn player_break_speed(&self, host: HostSide, e: &mut mod_api::PlayerBreakSpeedEvent) -> Flow {
+        let _ = trees::chop::speed(host, e);
+        Flow::Continue
+    }
+    fn client_break_progress(
+        &self,
+        h: &mut dyn mod_api::ClientHost,
+        e: &mut mod_api::ClientBreakProgressEvent,
+    ) {
+        trees::chop::progress(h, e);
+    }
+    fn block_changed_by(&self, l: &dyn LevelHost, e: &mut mod_api::BlockChangedByEvent) {
+        trees::placed::changed(l, e);
+    }
+    fn level_tick_post(&self, host: HostSide, e: &mut mod_api::LevelTickPostEvent) {
+        if let HostSide::Server(h) = host {
+            trees::placed::commit(h, e.level);
+        }
+    }
+    fn block_tool_modification(
+        &self,
+        _: &dyn mod_api::Host,
+        e: &mut mod_api::BlockToolModificationEvent<'_>,
+    ) -> Flow {
+        if e.tool.ability == mod_api::ToolAbility::AxeStrip {
+            *e.final_state = None;
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
     fn player_destroyed_block(
         &self,
         host: &mut dyn ServerHost,
         event: &mut PlayerDestroyedBlockEvent,
     ) {
+        let _ = trees::fell(host, event);
         knapping::on_player_destroyed_block(host, event);
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut mod_api::ServerTickEvent<'_>) {
-        if matches!(event.phase, mod_api::ServerTickPhase::ServerTickEnd { .. }) {
+        if let mod_api::ServerTickPhase::ServerTickEnd { world_running, .. } = event.phase {
+            if world_running {
+                trees::tick(host);
+            }
             hearth::bundling::flush(host);
             hearth::strike::tick(host);
             hearth::bow::tick(host);
@@ -186,6 +290,9 @@ impl Hooks for Mod {
         host: &dyn mod_api::ClientHost,
         event: &mut mod_api::ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
+        if journal::key(host, event.screen, event.key, event.repeat, event.modifiers) {
+            return Flow::Cancel;
+        }
         if !event.cancelled && !event.repeat && hearth::remainder::close_key(host, event.key) {
             Flow::Cancel
         } else {
@@ -193,7 +300,74 @@ impl Hooks for Mod {
         }
     }
 
+    fn screen_mouse_scrolled_pre(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        e: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        if journal::scroll(e.screen, e.scroll[1]) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+    fn screen_preedit_pre(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        e: &mut mod_api::ScreenPreeditPreEvent<'_>,
+    ) -> Flow {
+        if journal::preedit(e.screen, e.full_text, e.caret_position) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+    fn screen_char_typed_pre(
+        &self,
+        host: &dyn mod_api::ClientHost,
+        e: &mut mod_api::ScreenCharTypedPreEvent<'_>,
+    ) -> Flow {
+        if journal::typed(host, e.c) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+    fn screen_mouse_button_released_pre(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        _: &mut mod_api::ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        if journal::release() {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+    fn render_tooltip_pre(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        _: &mut mod_api::RenderTooltipPreEvent<'_>,
+    ) -> Flow {
+        if journal::open() {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+    fn screen_mouse_dragged_pre(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        event: &mut mod_api::ScreenMouseDraggedPreEvent<'_>,
+    ) -> Flow {
+        if journal::drag(event.button, event.delta) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
     fn screen_closing(&self, _: &dyn mod_api::ClientHost, _: &mut mod_api::ScreenClosingEvent<'_>) {
+        journal::close();
         hearth::remainder::reset();
     }
 
@@ -220,8 +394,35 @@ impl Hooks for Mod {
         host: &dyn mod_api::ClientHost,
         event: &mut mod_api::ItemTooltipEvent<'_>,
     ) {
+        let id = event.stack.item().id(host);
+        // Keep live stack state (wear, bundle size, expiry). Static recipe
+        // spoilers belong to the opt-in developer catalogue only.
+        if journal::debug_enabled() {
+            let hint = match id.as_str() {
+                id if rubble::HAMMERSTONES.contains(&id) => Some("hammerstone"),
+                "civilization:hazelnut" | "civilization:hazelnut_kernel" => Some("shell"),
+                tinder::FLESH | tinder::AMADOU => Some("pound"),
+                "civilization:firewood" | "civilization:firewood_bundle" => Some("pack"),
+                forage::STICK | forage::HARD => Some("harden"),
+                _ => None,
+            };
+            if let Some(key) = hint {
+                event.lines.push((
+                    mod_api::Text::translate(format!("tooltip.civilization.{key}"), vec![]),
+                    0xffaaaaaa,
+                ));
+            }
+            knapping::recipe_hint(event);
+            hearth::cooking::recipe_hint(&id, event);
+        }
         hearth::bundling::tooltip(event);
         hearth::ember::tooltip(host, event);
+        if journal::tooltip_known(&id) {
+            event.lines.push((
+                mod_api::Text::translate("journal.civilization.hint", vec![]),
+                0xff8ccbb5,
+            ));
+        }
     }
 
     fn container_click(
@@ -241,7 +442,9 @@ impl Hooks for Mod {
     }
 
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
-        if forage::spent_root(host, event) {
+        if forage::spent_root(host, event)
+            || trees::chop::allow(host, event.pos, false) == Some(false)
+        {
             return Flow::Cancel;
         }
         tools::on_break_block(host, event)
@@ -253,6 +456,35 @@ impl Hooks for Mod {
 
     fn data_pack_files(&self, _: &mut dyn ServerHost, event: &mut mod_api::DataPackFilesEvent<'_>) {
         forage::station_recipes(event);
+    }
+
+    fn item_crafted(&self, h: &mut dyn ServerHost, e: &mut mod_api::ItemCraftedEvent<'_>) {
+        let id = e.stack.item().id(h);
+        if id.starts_with("civilization:")
+            && let Some(p) = h.player(e.player)
+        {
+            if id == "civilization:firewood" {
+                journal::practice(h, p, "unpack");
+            } else {
+                journal::result(h, p, &id, Some("craft"));
+            }
+        }
+    }
+
+    fn player_logged_in(&self, h: &mut dyn ServerHost, e: &mut mod_api::PlayerLoggedInEvent<'_>) {
+        if let Some(p) = h.player(e.player) {
+            journal::login(h, p);
+        }
+    }
+
+    fn player_inventory_changed(
+        &self,
+        h: &mut dyn ServerHost,
+        e: &mut mod_api::PlayerInventoryChangedEvent<'_>,
+    ) {
+        if let Some(p) = h.player(e.player) {
+            journal::observe(h, p, e.stacks);
+        }
     }
 
     fn modify_default_components(
@@ -284,6 +516,7 @@ impl Hooks for Mod {
     fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
         tools::on_block_drops(level, event);
         forage::drops(level, event);
+        trees::hold_drops(level, event);
         Flow::Continue
     }
 }

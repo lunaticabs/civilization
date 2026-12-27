@@ -74,6 +74,16 @@ pub fn contents(e: &mut BlockEntitySubmitEvent) {
     }
     let lift = if fire.bark { 0.08 } else { 0. };
     let loose = matches!(fire.tinder, Tinder::Fluff | Tinder::Nest);
+    draw_tinder(d, tinder, loose, lift);
+    d.keep();
+}
+
+pub(crate) fn draw_tinder(
+    d: &mut dyn BlockEntityDrawContext,
+    tinder: ItemKey,
+    loose: bool,
+    lift: f32,
+) {
     for i in 0..if loose { 3 } else { 1 } {
         d.push();
         d.translate([0.5, lift + if loose { 0.145 } else { 0.11 }, 0.5]);
@@ -85,7 +95,6 @@ pub fn contents(e: &mut BlockEntitySubmitEvent) {
         d.item(&ItemStack::of(tinder), ItemDisplayContext::None, None, 0);
         d.pop();
     }
-    d.keep();
 }
 
 #[test]

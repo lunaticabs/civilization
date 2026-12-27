@@ -1,3 +1,11 @@
 {
-  "type": "civilization:unbundle_firewood"
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "civilization:firewood_bundle"
+  ],
+  "result": {
+    "id": "civilization:firewood",
+    "count": 8
+  }
 }

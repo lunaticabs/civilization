@@ -78,7 +78,7 @@ impl RockKind {
             Self::Flint => (
                 "minecraft:gravel",
                 "minecraft:andesite",
-                "minecraft:cobblestone",
+                "minecraft:tuff",
                 "minecraft:coarse_dirt",
             ),
             Self::Limestone => (

@@ -6,7 +6,7 @@
 //!
 //! Flow:
 //! 1. Empty-hand right-click (when `progress == 0`) cycles the target head shape.
-//! 2. Right-click with a hammerstone (`civilization:basalt_chunk` or `minecraft:cobblestone`)
+//! 2. Right-click with a hammerstone (basalt chunk or quartzite pebble)
 //!    opens a graphical timing screen driven by server snapshots.
 //! 3. Clicks inside the window strike the core:
 //!    - Sweet-spot center (40%): Perfect (+1 progress, +2 quality)
@@ -16,6 +16,8 @@
 //! 4. At `stage == 4`, right-click (or break) collects the finished head/flake with quality tier.
 pub(crate) mod window;
 
+use crate::lang::{item_name, number, tr};
+use crate::rubble::HAMMERSTONES;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -121,15 +123,6 @@ impl Material {
         }
     }
 
-    fn display_name(self) -> &'static str {
-        match self {
-            Self::Flint => "燧石",
-            Self::Obsidian => "黑曜石",
-            Self::Basalt => "玄武岩",
-            Self::Limestone => "石灰岩",
-        }
-    }
-
     fn particle_block_id(self) -> &'static str {
         match self {
             Self::Flint => "minecraft:gravel",
@@ -200,38 +193,9 @@ impl Target {
             _ => None,
         }
     }
-
-    fn display_name(self) -> &'static str {
-        match self {
-            Self::Flake => "石片",
-            Self::Blade => "石刀刃",
-            Self::Spearhead => "矛头",
-            Self::AxeHead => "粗斧坯",
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct HammerSpec {
-    /// Percentage chance (0..=100) to consume 1 hammerstone item per valid strike.
-    consume_chance: u32,
-    /// Penalty subtracted from sweet-spot width (0..=1000 scale).
-    width_penalty: i32,
-}
-
-fn hammer_spec(item_id: &str) -> Option<HammerSpec> {
-    match item_id {
-        "civilization:basalt_chunk" => Some(HammerSpec {
-            consume_chance: 12,
-            width_penalty: 0,
-        }),
-        "minecraft:cobblestone" => Some(HammerSpec {
-            consume_chance: 20,
-            width_penalty: 100,
-        }),
-        _ => None,
-    }
-}
+const HAMMER_BREAK_PERCENT: u64 = 12;
 
 fn hits_required(mat: Material, target: Target) -> i32 {
     match (mat, target) {
@@ -280,6 +244,55 @@ fn output_item_id(mat: Material, target: Target) -> Option<&'static str> {
     }
 }
 
+fn output_name(mat: Material, target: Target) -> Text {
+    item_name(output_item_id(mat, target).unwrap_or_else(|| mat.raw_item_id()))
+}
+
+fn with_hammer_loss(message: Text, chipped: bool) -> Text {
+    if chipped {
+        message.append(tr("knapping.civilization.chipped"))
+    } else {
+        message
+    }
+}
+
+pub(crate) fn material_name(id: &str) -> Option<&'static str> {
+    Material::from_item_id(id).map(Material::as_str)
+}
+
+pub(crate) fn visual_stage(progress: i32, hits: i32) -> i32 {
+    if progress >= hits {
+        4
+    } else if progress == 0 {
+        0
+    } else {
+        ((progress * 3) / hits).clamp(1, 3)
+    }
+}
+
+pub(crate) fn journal(mut add: impl FnMut(&'static str, &'static str, u32)) {
+    for m in Material::ALL {
+        for &t in m.allowed_targets() {
+            if let Some(output) = output_item_id(m, t) {
+                add(m.raw_item_id(), output, hits_required(m, t) as u32);
+            }
+        }
+    }
+}
+
+pub(crate) fn recipe_hint(e: &mut mod_api::ItemTooltipEvent) {
+    let Some(keys) = KNAPPING_KEYS.get() else {
+        return;
+    };
+    let item = e.stack.item();
+    if keys.raw_items.contains(&item) || keys.outputs.values().any(|&out| out == item) {
+        e.lines.push((
+            Text::translate("tooltip.civilization.knap", vec![]),
+            0xffaaaaaa,
+        ));
+    }
+}
+
 fn base_flake_durability(mat: Material) -> i32 {
     match mat {
         Material::Flint => 16,
@@ -309,12 +322,19 @@ impl Quality {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Crude => "粗糙",
-            Self::Standard => "标准",
-            Self::Keen => "精良",
-        }
+    fn label(self) -> Text {
+        tr(match self {
+            Self::Crude => "knapping.civilization.quality.crude",
+            Self::Standard => "knapping.civilization.quality.standard",
+            Self::Keen => "knapping.civilization.quality.keen",
+        })
+    }
+
+    fn title(self, mat: Material, target: Target) -> Text {
+        Text::translate(
+            "knapping.civilization.product",
+            vec![self.label(), output_name(mat, target)],
+        )
     }
 
     fn durability_multiplier(self) -> f32 {
@@ -338,17 +358,12 @@ fn build_output_stack(
     let hits = hits_required(mat, target);
     let quality = Quality::from_score(score, hits, flaws);
 
-    let title = format!(
-        "[{}] {}{}",
-        quality.label(),
-        mat.display_name(),
-        target.display_name()
-    );
+    let title = quality.title(mat, target);
     let lore = vec![
-        Text::literal(format!("打制品质：{}", quality.label())),
-        Text::literal(format!("失手瑕疵：{flaws}")),
+        Text::translate("knapping.civilization.quality", vec![quality.label()]),
+        Text::translate("knapping.civilization.defects", vec![number(flaws)]),
     ];
-    let _ = stack.set_display(host, Some(&Text::literal(title)), &lore);
+    let _ = stack.set_display(host, Some(&title), &lore);
 
     if target == Target::Flake {
         let adjusted = ((base_flake_durability(mat) as f32) * quality.durability_multiplier())
@@ -474,14 +489,7 @@ impl CoreState {
     }
 
     fn visual_stage(&self) -> i32 {
-        let hits = hits_required(self.material, self.target);
-        if self.progress >= hits {
-            4
-        } else if self.progress == 0 {
-            0
-        } else {
-            ((self.progress * 3) / hits).clamp(1, 3)
-        }
+        visual_stage(self.progress, hits_required(self.material, self.target))
     }
 
     fn advance(&mut self) {
@@ -498,8 +506,8 @@ impl CoreState {
         }
     }
 
-    fn width(&self, hammer: HammerSpec) -> i32 {
-        (base_sweet_width(self.material, self.target) - hammer.width_penalty).max(100)
+    fn width(&self) -> i32 {
+        base_sweet_width(self.material, self.target)
     }
 }
 
@@ -639,11 +647,9 @@ fn collect_finished_head(
             hits_required(state.material, state.target),
             state.flaws,
         );
-        let msg = format!(
-            "已收取 [{}] {}{}",
-            q.label(),
-            state.material.display_name(),
-            state.target.display_name()
+        let msg = Text::translate(
+            "knapping.civilization.collected",
+            vec![q.title(state.material, state.target)],
         );
         if player.give_stack(host, stack.clone()).is_err() {
             let _ = level.spawn_item(
@@ -655,7 +661,7 @@ fn collect_finished_head(
                 0,
             );
         }
-        let _ = player.action_bar(host, Text::literal(msg));
+        let _ = player.action_bar(host, msg);
     }
     let _ = level.remove_block(host, pos, false);
     let _ = level.play_sound(
@@ -715,29 +721,17 @@ fn handle_empty_or_collect(
             0.35,
             1.4,
         );
-        let hint = if targets.len() == 1 {
-            format!(
-                "[{}·{}] 仅可打制练习石片 (需{}次) | 持玄武岩块/圆石右键开敲",
-                state.material.display_name(),
-                next.display_name(),
-                hits
-            )
+        let key = if targets.len() == 1 {
+            "knapping.civilization.practice"
         } else {
-            format!(
-                "切换目标: [{}·{}] (需{}次) | 持玄武岩块/圆石右键开敲",
-                state.material.display_name(),
-                next.display_name(),
-                hits
-            )
+            "knapping.civilization.target"
         };
-        let _ = player.action_bar(host, Text::literal(hint));
+        let hint = Text::translate(key, vec![output_name(state.material, next), number(hits)]);
+        let _ = player.action_bar(host, hint);
         return InteractionResult::Success;
     }
 
-    let _ = player.action_bar(
-        host,
-        Text::literal("打制进行中：请手持玄武岩块或圆石右键继续敲击"),
-    );
+    let _ = player.action_bar(host, tr("knapping.civilization.resume"));
     InteractionResult::Consume
 }
 
@@ -791,29 +785,27 @@ impl BlockPart for KnappingCoreBlockPart {
 
         let held_id = stack.item().id(host);
         if held_id == "civilization:sandstone_chunk" {
-            let _ = player.action_bar(host, Text::literal("砂岩太软易碎，不能当作锤石"));
+            let _ = player.action_bar(host, tr("knapping.civilization.sandstone_hammer"));
             return Some(InteractionResult::Consume);
         }
         if held_id == "civilization:obsidian_shard" {
-            let _ = player.action_bar(host, Text::literal("黑曜石太脆易反震碎裂，不能当作锤石"));
+            let _ = player.action_bar(host, tr("knapping.civilization.obsidian_hammer"));
             return Some(InteractionResult::Consume);
         }
-        let Some(hammer) = hammer_spec(&held_id) else {
-            if core.progress == 0 {
-                let _ = player.action_bar(
-                    host,
-                    Text::literal("空手右键切换器型 | 持玄武岩块或圆石右键开敲"),
-                );
+        if !HAMMERSTONES.contains(&held_id.as_str()) {
+            let hint = if core.progress == 0 {
+                "knapping.civilization.hint"
             } else {
-                let _ = player.action_bar(host, Text::literal("请手持玄武岩块或圆石右键继续敲击"));
-            }
+                "knapping.civilization.resume"
+            };
+            let _ = player.action_bar(host, tr(hint));
             return Some(InteractionResult::Consume);
-        };
+        }
 
         let uuid = player.uuid();
         if let Some(owner) = core.active_player {
             if owner != uuid {
-                let _ = player.action_bar(host, Text::literal("该石核正在被其他玩家打制"));
+                let _ = player.action_bar(host, tr("knapping.civilization.busy"));
                 return Some(InteractionResult::Consume);
             }
         }
@@ -832,11 +824,10 @@ impl BlockPart for KnappingCoreBlockPart {
         core.feedback_ticks = 0;
         if be.replace_data(host, core.to_nbt()).is_ok() {
             ACTIVE_KNAPPERS.lock().unwrap().insert(uuid, (pos, now));
-            if !window::sync(host, player, &core, Some(hammer), true) {
+            if !window::sync(host, player, &core, window::Action::Open) {
                 core.clear_session();
                 let _ = be.replace_data(host, core.to_nbt());
-                let _ =
-                    player.action_bar(host, Text::literal("无法打开打制窗口，请检查客户端模组"));
+                let _ = player.action_bar(host, tr("knapping.civilization.unavailable"));
             }
         }
         Some(InteractionResult::Success)
@@ -877,7 +868,9 @@ fn strike(
         return None;
     };
     let stack = LivingRef::new(player.entity()).hand_item(host, Hand::Main)?;
-    let hammer = hammer_spec(&stack.item().id(host))?;
+    if !HAMMERSTONES.contains(&stack.item().id(host).as_str()) {
+        return None;
+    }
     let now = level.game_time(host)?;
     // Ignore rapid accidental double taps during cooldown.
     if now - core.last_strike_tick < STRIKE_COOLDOWN_TICKS {
@@ -889,7 +882,7 @@ fn strike(
     let living = LivingRef::new(player.entity());
     let _ = living.swing(host, Hand::Main, true);
 
-    let width = core.width(hammer);
+    let width = core.width();
     let dist =
         (judged_phase(core.cursor(), cursor, core.material.phase_step()) - core.sweet_center).abs();
     let center_half = width * 2 / 10; // Center 40% of sweet spot
@@ -897,23 +890,23 @@ fn strike(
 
     let sound_pitch;
     let chip_count;
-    let mut consumed_msg = "";
+    let mut chipped = false;
 
     if dist <= center_half {
         core.progress += 1;
         core.quality += 2;
-        core.feedback = "完美".to_owned();
+        core.feedback = "perfect".to_owned();
         sound_pitch = 1.65_f32;
         chip_count = 10;
     } else if dist <= outer_half {
         core.progress += 1;
         core.quality += 1;
-        core.feedback = "命中".to_owned();
+        core.feedback = "hit".to_owned();
         sound_pitch = 1.25_f32;
         chip_count = 7;
     } else {
         core.flaws += 1;
-        core.feedback = "偏了".to_owned();
+        core.feedback = "miss".to_owned();
         sound_pitch = 0.55_f32;
         chip_count = 4;
     }
@@ -928,10 +921,10 @@ fn strike(
                 ^ ((pos[2] as u64).wrapping_mul(97))
                 ^ ((core.progress * 17 + core.flaws * 53) as u64),
         ) % 100;
-        if roll < u64::from(hammer.consume_chance) {
+        if roll < HAMMER_BREAK_PERCENT {
             let next_stack = stack.clone().shrink(1);
             let _ = living.set_hand_item(host, Hand::Main, next_stack);
-            consumed_msg = "（锤石崩损 -1）";
+            chipped = true;
         }
     }
 
@@ -943,7 +936,7 @@ fn strike(
 
     // Shatter check (flake is protected for new players; non-flake loses the rock directly).
     if core.target != Target::Flake && core.flaws >= core.material.max_flaws() {
-        window::sync(host, player, &core, None, false);
+        window::sync(host, player, &core, window::Action::Close);
         core.clear_session();
         spawn_chip_particles(host, level, pos, core.material, 18, 0.14);
         let _ = level.play_sound(
@@ -963,13 +956,11 @@ fn strike(
             0.65,
         );
         let _ = level.remove_block(host, pos, false);
-        let _ = player.action_bar(
-            host,
-            Text::literal(format!(
-                "失手过多，{}石核崩裂报废！{consumed_msg}",
-                core.material.display_name()
-            )),
+        let message = Text::translate(
+            "knapping.civilization.shattered",
+            vec![output_name(core.material, core.target)],
         );
+        let _ = player.action_bar(host, with_hammer_loss(message, chipped));
         return Some(());
     }
 
@@ -985,7 +976,7 @@ fn strike(
 
     let hits = hits_required(core.material, core.target);
     if core.progress >= hits {
-        window::sync(host, player, &core, None, false);
+        window::sync(host, player, &core, window::Action::Close);
         core.clear_session();
         let _ = be.replace_data(host, core.to_nbt());
         let _ = host.set_block_property(pos, "stage", "4");
@@ -997,16 +988,15 @@ fn strike(
             0.7,
             1.35,
         );
+        if let Some(id) = output_item_id(core.material, core.target) {
+            crate::journal::master(host, player, id);
+        }
         let q = Quality::from_score(core.quality, hits, core.flaws);
-        let _ = player.action_bar(
-            host,
-            Text::literal(format!(
-                "打制完成！[{}] {}{} — 右键收取{consumed_msg}",
-                q.label(),
-                core.material.display_name(),
-                core.target.display_name()
-            )),
+        let message = Text::translate(
+            "knapping.civilization.finished",
+            vec![q.title(core.material, core.target)],
         );
+        let _ = player.action_bar(host, with_hammer_loss(message, chipped));
         return Some(());
     }
 
@@ -1016,9 +1006,12 @@ fn strike(
         let next_stage = core.visual_stage().to_string();
         let _ = host.set_block_property(pos, "stage", &next_stage);
     }
-    core.feedback.push_str(consumed_msg);
+    // Keep the string field in saves and snapshots, but send only outcome codes.
+    if chipped {
+        core.feedback.push_str(".chipped");
+    }
     let _ = be.replace_data(host, core.to_nbt());
-    window::sync(host, player, &core, Some(hammer), false);
+    window::sync(host, player, &core, window::Action::Update);
     Some(())
 }
 
@@ -1099,14 +1092,14 @@ impl BlockEntityPart for KnappingCoreEntityPart {
         let too_far =
             !in_reach(host, player, pos) || player.level(host) != host.level(host.dimension());
         let held = LivingRef::new(player.entity()).hand_item(host, Hand::Main);
-        let hammer = held.as_ref().and_then(|s| hammer_spec(&s.item().id(host)));
+        let has_hammer = held.is_some_and(|s| HAMMERSTONES.contains(&s.item().id(host).as_str()));
 
         core.idle_ticks += 1;
-        if too_far || hammer.is_none() || core.idle_ticks >= SESSION_IDLE_LIMIT_TICKS {
-            window::sync(host, player, &core, None, false);
+        if too_far || !has_hammer || core.idle_ticks >= SESSION_IDLE_LIMIT_TICKS {
+            window::sync(host, player, &core, window::Action::Close);
             core.clear_session();
             event.entity.nbt = core.to_nbt();
-            let _ = player.action_bar(host, Text::literal("已暂停打制，进度已保留"));
+            let _ = player.action_bar(host, tr("knapping.civilization.paused"));
             return;
         }
 
@@ -1117,7 +1110,7 @@ impl BlockEntityPart for KnappingCoreEntityPart {
         }
 
         if core.idle_ticks % 5 == 0 {
-            window::sync(host, player, &core, hammer, false);
+            window::sync(host, player, &core, window::Action::Update);
         }
 
         event.entity.nbt = core.to_nbt();
@@ -1125,14 +1118,25 @@ impl BlockEntityPart for KnappingCoreEntityPart {
 }
 
 pub fn on_right_click_block(host: &mut HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
-    let HostSide::Server(server) = host.reborrow() else {
-        return Flow::Continue;
-    };
     if event.click.hand != Hand::Main {
         return Flow::Continue;
     }
     let Some(stack) = event.click.stack else {
         return Flow::Continue;
+    };
+    let server = match host.reborrow() {
+        HostSide::Server(server) => server,
+        HostSide::Client(client) => {
+            // Both hammers are placeable. The core handles the click on the
+            // server, so don't predict placing a block and shrinking the stack.
+            if let Some(level) = client.client_session().client_level()
+                && let Some(keys) = KNAPPING_KEYS.get()
+                && level.block(client, event.click.pos) == Some(keys.core_block)
+            {
+                *event.use_item = TriState::False;
+            }
+            return Flow::Continue;
+        }
     };
     let Some(player) = server.player(event.click.player) else {
         return Flow::Continue;
@@ -1143,10 +1147,7 @@ pub fn on_right_click_block(host: &mut HostSide<'_>, event: &mut RightClickBlock
 
     let held_id = stack.item().id(server);
     if held_id == "civilization:sandstone_chunk" {
-        let _ = player.action_bar(
-            server,
-            Text::literal("砂岩颗粒粗糙，无法打制刃具，可留作磨石原料"),
-        );
+        let _ = player.action_bar(server, tr("knapping.civilization.sandstone_core"));
         *event.use_block = TriState::False;
         *event.use_item = TriState::False;
         *event.cancellation_result = InteractionResult::Consume;
@@ -1181,7 +1182,7 @@ pub fn on_right_click_block(host: &mut HostSide<'_>, event: &mut RightClickBlock
         .block_face_sturdy(server, below, BlockFace::Up, SupportType::Full)
         .unwrap_or(false);
     if !is_target_air || !sturdy_below {
-        let _ = player.action_bar(server, Text::literal("请在平坦坚硬的实心表面放置石核"));
+        let _ = player.action_bar(server, tr("knapping.civilization.ground"));
         return Flow::Continue;
     }
 
@@ -1230,10 +1231,10 @@ pub fn on_right_click_block(host: &mut HostSide<'_>, event: &mut RightClickBlock
     let _ = living.swing(server, Hand::Main, true);
     let _ = player.action_bar(
         server,
-        Text::literal(format!(
-            "已放置 [{}·石片] | 空手右键切换器型 | 持玄武岩块/圆石右键开敲",
-            mat.display_name()
-        )),
+        Text::translate(
+            "knapping.civilization.placed",
+            vec![output_name(mat, Target::Flake)],
+        ),
     );
 
     *event.use_block = TriState::False;

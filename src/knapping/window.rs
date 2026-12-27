@@ -1,4 +1,5 @@
 use super::*;
+use crate::lang::resolve;
 use mod_api::{
     ClientHost, IPayloadContext, PayloadCodec, PayloadId, PlayerRef, ToClient, ToServer,
 };
@@ -61,26 +62,31 @@ fn receive_view(msg: View, ctx: &mut dyn IPayloadContext) -> Result<(), String> 
     Ok(())
 }
 
+pub(super) enum Action {
+    Open,
+    Update,
+    Close,
+}
+
 pub(super) fn sync(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     core: &CoreState,
-    hammer: Option<HammerSpec>,
-    open: bool,
+    action: Action,
 ) -> bool {
     let Some((_, session)) = ACTIVE_KNAPPERS.lock().unwrap().get(&player.uuid()).copied() else {
         return false;
     };
     let msg = View {
         session,
-        open,
-        active: hammer.is_some(),
+        open: matches!(action, Action::Open),
+        active: !matches!(action, Action::Close),
         material: core.material.index() as i32,
         target: core.target as i32,
         progress: core.progress,
         flaws: core.flaws,
         center: core.sweet_center,
-        width: hammer.map_or(0, |h| core.width(h)),
+        width: core.width(),
         cursor: core.cursor(),
         step: core.material.phase_step(),
         feedback: core.feedback.clone(),
@@ -195,6 +201,17 @@ fn center_text(d: &mut dyn mod_api::DrawContext, text: &str, x: f32, y: f32, col
     d.text(text, [left, y], color, false);
 }
 
+fn feedback(code: &str) -> (Text, u32) {
+    let chipped = code.strip_suffix(".chipped");
+    let (key, color) = match chipped.unwrap_or(code) {
+        "perfect" => ("knapping.civilization.perfect", 0xffffd681),
+        "hit" => ("knapping.civilization.hit", 0xffffd681),
+        "miss" => ("knapping.civilization.miss", 0xffff9381),
+        _ => return (tr("knapping.civilization.zones"), 0xffeee6da),
+    };
+    (with_hammer_loss(tr(key), chipped.is_some()), color)
+}
+
 pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn mod_api::DrawContext) {
     if host.mod_screen() != Some(MOD) {
         return;
@@ -249,25 +266,26 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn mod_api::DrawContext) {
             d.item(item, [x + 90., y + 9.], 18.);
         }
     }
-    center_text(
-        d,
-        &format!("打制   {} · {}", mat.display_name(), target.display_name()),
-        x,
-        y + 14.,
-        ink,
+    let title = Text::translate(
+        "knapping.civilization.title",
+        vec![output_name(mat, target)],
     );
+    center_text(d, &resolve(host, title), x, y + 14., ink);
     let hits = hits_required(mat, target);
-    d.text(
-        &format!("进度  {} / {}", v.progress, hits),
-        [x - 105., y + 33.],
-        ink,
-        false,
+    let progress = Text::translate(
+        "knapping.civilization.progress",
+        vec![number(v.progress), number(hits)],
     );
+    d.text(&resolve(host, progress), [x - 105., y + 33.], ink, false);
     let flaws = if target == Target::Flake {
-        format!("瑕疵 {}  石片不碎", v.flaws)
+        Text::translate("knapping.civilization.flake_flaws", vec![number(v.flaws)])
     } else {
-        format!("瑕疵 {} / {}", v.flaws, mat.max_flaws())
+        Text::translate(
+            "knapping.civilization.flaws",
+            vec![number(v.flaws), number(mat.max_flaws())],
+        )
     };
+    let flaws = resolve(host, flaws);
     let right = x + 105. - d.text_width(&flaws);
     d.text(&flaws, [right, y + 33.], ink, false);
     d.fill([x - 108., y + 48., 216., 50.], 0xfff6f1e4);
@@ -291,29 +309,51 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn mod_api::DrawContext) {
     d.fill([needle - 2., y + 55., 4., 22.], 0xff161418);
     d.fill([needle - 1., y + 54., 2., 22.], 0xffffffff);
     d.fill([needle - 3., y + 53., 6., 3.], 0xffffffff);
-    let (label, color) = if ticks < v.remaining as f32 {
-        (
-            v.feedback.as_str(),
-            if v.feedback.starts_with("偏") {
-                0xffff9381
-            } else {
-                0xffffd681
-            },
-        )
+    let (label, color) = feedback(if ticks < v.remaining as f32 {
+        &v.feedback
     } else {
-        ("绿色命中   金色完美", 0xffeee6da)
-    };
-    center_text(d, label, x, y + 82., color);
+        ""
+    });
+    center_text(d, &resolve(host, label), x, y + 82., color);
     let ready =
         (1. - (v.cooldown as f32 - ticks).max(0.) / STRIKE_COOLDOWN_TICKS as f32).clamp(0., 1.);
     d.fill([left, y + 104., 200., 3.], 0xff817a75);
     d.fill([left, y + 104., 200. * ready, 3.], 0xff347962);
-    center_text(d, "左键或右键敲击     Esc 暂停", x, y + 118., ink);
+    center_text(
+        d,
+        &resolve(host, tr("knapping.civilization.controls")),
+        x,
+        y + 118.,
+        ink,
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outcome_and_hammer_loss_are_independent_of_display_language() {
+        let (miss, color) = feedback("miss.chipped");
+        assert_eq!(color, feedback("miss").1);
+        assert_ne!(color, feedback("perfect.chipped").1);
+        for code in ["zh_cn", "en_us"] {
+            let lang = crate::lang::tests::Language::load(code);
+            let rendered = miss.render(&lang);
+            assert!(rendered.starts_with(&feedback("miss").0.render(&lang)));
+            assert!(rendered.contains("-1"));
+            for material in Material::ALL {
+                for &target in material.allowed_targets() {
+                    let name = output_name(material, target).render(&lang);
+                    let title = Quality::Keen.title(material, target).render(&lang);
+                    assert!(
+                        title.contains(&name)
+                            && title.contains(&Quality::Keen.label().render(&lang))
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn client_moves_between_ticks_and_eases_across_wrap() {

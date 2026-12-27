@@ -160,12 +160,13 @@ fn impact(h: &mut dyn ServerHost, hit: Strike) -> Option<()> {
     if !f.tinder.sparks() || speed == 0 || f.wood == 0 {
         return None;
     }
-    let before = f.drill;
+    let before = f.strike_progress;
     let lit = f.strike(speed);
     if !be.replace_data(h, f.save()).ok()? {
         return None;
     }
     if lit {
+        crate::journal::result(h, p, PYRITE, Some("spark"));
         if !p.is_creative(h)? {
             let _ = living.set_hand_item(h, Hand::Main, stone.shrink(1));
         }
@@ -189,7 +190,7 @@ fn impact(h: &mut dyn ServerHost, hit: Strike) -> Option<()> {
         0.82,
         1.52,
     );
-    let count = spark_count(before, f.drill, lit);
+    let count = spark_count(before, f.strike_progress, lit);
     if count > 0 {
         let spark = ParticleOptions::simple(KEYS.get()?.spark);
         let eye = p.entity().eye_position(h)?;
@@ -469,9 +470,9 @@ fn sparks_build_to_five_on_ignition() {
             };
             let mut counts = vec![];
             for _ in 0..20 {
-                let before = fire.drill;
+                let before = fire.strike_progress;
                 let lit = fire.strike(speed);
-                counts.push(spark_count(before, fire.drill, lit));
+                counts.push(spark_count(before, fire.strike_progress, lit));
                 if lit {
                     break;
                 }

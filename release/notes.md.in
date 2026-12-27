@@ -1,0 +1,40 @@
+# Civilization $version · Alpha 测试版
+
+**Minecraft $game · Horizon `$nightly` · lunaticabs**
+
+**这是测试版。目前只完成了旧石器时代的大部分内容，后续时代尚未开放。** 欢迎试玩并反馈遇到的问题。
+
+支持简体中文和英语，跟随游戏语言设置。Choose English (US) or 简体中文 in Options → Language.
+
+从碎石堆里捡起燧石，在河边找块合适的锤石。等指针落进绿区，一片能割开草茎的石刃就有了。第一晚，试试看能不能靠自己生的火吃上一口热食。
+
+- 打制石器，割草取纤维，搓绳装柄。
+- 采集野果、菌菇和引火物，用火弓或燧石与黄铁矿取火。
+- 在火塘旁用灰烬、木签和石板烤制食物。
+- 打开生存背包按 **J** 翻阅《文明手记》，查看线索、三维推演和自己的科技树。
+
+本版还更新了黄铁矿的物品贴图，调整了手记按钮和标题的宽度，并改进了中英文打制与火塘提示。
+
+本次只提供单个原生模组 **`$filename`**。选用兼容的 Horizon 实例。首次构建前请阅读原生代码提示，确认信任后再继续。建议新建生存世界，旧世界请先备份。联机时服务端和每位玩家要用相同版本。
+
+## English
+
+**This is a test release. It covers most of the Paleolithic era. Later eras are not yet playable.**
+
+The first alpha follows a single evening, from a loose piece of flint to a hot meal. Knap a blade, make a cord, gather tinder and light a hearth by friction or sparks. Cook in the ashes, on wooden spits or on a stone griddle.
+
+Press **J** in your survival inventory for the Field Journal. Each hint follows a discovery. You can reveal the full method or watch a 3D demonstration without spending materials. This build also updates the pyrite texture, gives journal labels more room and improves English and Chinese feedback for knapping and hearths.
+
+Install the standalone native mod in a compatible Horizon instance. Review the [source](https://github.com/$owner/civilization/tree/v$version) before allowing the native build. Start a new survival world or back up an existing one. The server and all clients need the same mod version.
+
+## AI 使用说明 · AI disclosure
+
+本项目使用了 AI 辅助开发和编写文档。游玩时无需 AI 服务。
+
+AI tools assisted with development and documentation. Playing the mod requires no AI service.
+
+## SHA-256
+
+```text
+$digest  $filename
+```

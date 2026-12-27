@@ -224,7 +224,7 @@ pub fn spent_root(h: &mut dyn ServerHost, e: &BreakBlockEvent) -> bool {
             .hand_item(h, Hand::Main)
             .is_some_and(|s| matches!(s.item().id(h).as_str(), STICK | HARD))
     {
-        let _ = p.action_bar(h, Text::literal("已采过花穗，无法再收获根茎"));
+        let _ = p.action_bar(h, crate::lang::tr("action.civilization.cattail_picked"));
         return true;
     }
     false

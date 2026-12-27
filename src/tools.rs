@@ -1,11 +1,12 @@
 //! Slice 2: Paleolithic stone tools, fiber/cord, wooden-tool ban, and bare-hand log restriction.
 
+use crate::lang::tr;
 use std::sync::OnceLock;
 
 use mod_api::{
     BlockDropsEvent, BreakBlockEvent, EntityRef, Flow, Hand, Host, HostSide, Item, ItemDrop,
     ItemKey, ItemStack, ItemsEvent, LevelHost, LivingRef, PlayerHarvestCheckEvent,
-    PrepareItemCraftEvent, Registrar, ServerHost, Tag, Text,
+    PrepareItemCraftEvent, Registrar, ServerHost, Tag,
 };
 
 pub const PLANT_FIBER_ID: &str = "civilization:plant_fiber";
@@ -371,10 +372,10 @@ pub fn on_prepare_item_craft(
         if !crate::knapping::is_player_knapping(player.uuid()) {
             let _ = player.action_bar(
                 host,
-                Text::literal(if cooking_station {
-                    "请在地面放柴火，加入干草窝后用手钻生火"
+                tr(if cooking_station {
+                    "action.civilization.craft_hearth"
                 } else {
-                    "木质工具已禁用！请捡拾地表碎石，潜行右键地面打制石器"
+                    "action.civilization.wooden_tools"
                 }),
             );
         }
@@ -465,7 +466,7 @@ pub fn on_break_block(host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>
     }
     let held = LivingRef::new(player.entity()).hand_item(host, Hand::Main);
     if !is_valid_axe(host, held.as_ref()) && !crate::knapping::is_player_knapping(player.uuid()) {
-        let _ = player.action_bar(host, Text::literal("未用斧头砍伐，原木碎裂未掉落"));
+        let _ = player.action_bar(host, tr("action.civilization.log_broken"));
     }
     Flow::Continue
 }
@@ -494,13 +495,17 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
         .block_in_tag(event.state.block(), "minecraft:leaves")
         .unwrap_or(false);
 
-    let kind = event
-        .tool
-        .map(|tool| tool_kind_for_drop(event.breaker_entity, keys, tool))
-        .unwrap_or(DropTool::Other);
+    let kind = if is_leaves && crate::trees::early_decay(level, event) {
+        DropTool::Flake
+    } else {
+        event
+            .tool
+            .map(|tool| tool_kind_for_drop(event.breaker_entity, keys, tool))
+            .unwrap_or(DropTool::Other)
+    };
     let cutting = !matches!(kind, DropTool::Other);
     if is_leaves && cutting {
-        // Replace the vanilla stick roll so total firewood never exceeds two.
+        // Roll firewood once, independently of saplings, fruit and other loot.
         event.drops.retain(|drop| drop.stack.item() != keys.stick);
     } else if is_leaves
         || matches!(
@@ -518,10 +523,14 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
         return;
     }
     let (item, count) = if is_leaves {
-        use std::hash::{BuildHasher, RandomState};
-        // Fresh seed per harvest, including repeat harvests at the same position.
-        let roll = RandomState::new().hash_one((event.pos.x, event.pos.y, event.pos.z));
-        (keys.wood, leaf_yield(roll))
+        let count = roll_leaves(
+            [event.pos.x, event.pos.y, event.pos.z],
+            matches!(kind, DropTool::Knife),
+        );
+        if count == 0 {
+            return;
+        }
+        (keys.wood, count)
     } else {
         let base = if matches!(kind, DropTool::Knife) {
             2
@@ -546,14 +555,35 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
     }
 }
 
-fn leaf_yield(roll: u64) -> u32 {
-    1 + (roll & 1) as u32
+fn roll_leaves(pos: [i32; 3], knife: bool) -> u32 {
+    use std::hash::{BuildHasher, RandomState};
+    leaf_yield(RandomState::new().hash_one(pos), knife)
+}
+
+// The animated canopy rolls Block.getDrops without firing a break event.
+pub(crate) fn apply_flake_drops(pos: [i32; 3], loot: &mut Vec<ItemStack>) {
+    let Some(keys) = TOOL_KEYS.get() else { return };
+    loot.retain(|stack| stack.item() != keys.stick);
+    if roll_leaves(pos, false) > 0 {
+        loot.push(ItemStack::of(keys.wood));
+    }
+}
+
+fn leaf_yield(roll: u64, knife: bool) -> u32 {
+    u32::from(knife) + (roll & 1) as u32
 }
 
 #[test]
-fn leaf_yield_is_one_plus_an_even_coin_flip() {
-    assert_eq!((0..256).map(leaf_yield).filter(|&n| n == 1).count(), 128);
-    assert_eq!((0..256).map(leaf_yield).filter(|&n| n == 2).count(), 128);
+fn flakes_drop_one_half_the_time_and_knives_keep_their_bonus() {
+    for knife in [false, true] {
+        let base = u32::from(knife);
+        for count in [base, base + 1] {
+            assert_eq!(
+                (0..256).filter(|&r| leaf_yield(r, knife) == count).count(),
+                128
+            );
+        }
+    }
 }
 
 enum DropTool {
@@ -571,4 +601,8 @@ fn tool_kind_for_drop(_breaker: Option<EntityRef>, keys: &ToolKeys, tool: &ItemS
         return DropTool::Flake;
     }
     DropTool::Other
+}
+
+pub(crate) fn flake_key() -> Option<ItemKey> {
+    TOOL_KEYS.get()?.flakes.first().copied()
 }

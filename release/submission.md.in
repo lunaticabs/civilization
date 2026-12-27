@@ -1,0 +1,37 @@
+**Project** — `civilization` · new native mod · $version
+
+**File** — https://github.com/$owner/civilization/releases/download/v$version/$filename
+
+**Source** — https://github.com/$owner/civilization/tree/v$version
+
+Civilization $version is an alpha test release covering most of the Paleolithic era. Later eras are not yet playable. Players can knap stone tools, twist plant fiber into cord, gather wild foods, start a fire and cook over a hearth. A Field Journal tracks each player's discoveries. This submission contains one native mod for client and server with no other mod dependencies.
+
+AI tools assisted with development, documentation and release preparation. The mod does not use any AI service at runtime.
+
+## Native code review
+
+- The mod registers items, blocks and world generation. It handles interactions, crafting, tree felling and journal screens through Horizon's mod API.
+- It stores discoveries and techniques in player data in the world. Tree placement uses Horizon's chunk attachments. Horizon's game connection carries journal updates, knapping input and state, fire striking and falling tree animations.
+- The client reads the optional `CIVILIZATION_JOURNAL_DEBUG` environment variable to show the development catalogue. The mod does not launch external processes or contact third-party services. File reads in the unit tests check the project's resources.
+
+## Exact SDK build
+
+$proof
+
+Reproduce from the source tag with the matching Rust toolchain, Horizon SDK and `cargo-horizon-mod` installed.
+
+```sh
+make check test build
+cargo horizon-mod check target/horizon-mod/civilization.hmod
+```
+
+The local installation test uses a temporary Horizon instance and the generated candidate index. It checks the installed file and the launcher's mod list without granting native trust or starting a game.
+
+## Author checklist
+
+- [ ] I made this project or have permission to publish it under the stated licence.
+- [ ] For any port or translation, I have permission and have credited and linked the original.
+- [ ] The package contains no Minecraft, Mojang or Microsoft code, assets or data, and nothing harmful to players.
+- [ ] I have read and accept the [mod policy](https://github.com/horizon-rust/horizon-mods/blob/main/MOD-POLICY.md) and take responsibility for this project.
+- [ ] The linked public source matches the release file.
+- [x] The package passed `cargo horizon-mod check`.

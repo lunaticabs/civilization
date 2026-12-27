@@ -26,11 +26,12 @@ const FOODS: &[(&str, i32, f32)] = &[
     ("wood_grub", 1, 0.4),
     ("roasted_grub", 3, 3.0),
     ("hazelnut", 0, 0.),
+    ("hazelnut_kernel", 3, 3.2),
     ("roasted_hazelnut", 4, 4.2),
     ("pine_cone", 0, 0.),
     ("pine_nuts", 4, 4.5),
 ];
-const MEATS: &[&str] = &[
+pub(crate) const MEATS: &[&str] = &[
     "minecraft:porkchop",
     "minecraft:beef",
     "minecraft:mutton",
@@ -143,6 +144,7 @@ pub fn eaten(h: &mut dyn ServerHost, e: &LivingEntityUseItemFinishEvent) -> Opti
     let (effect, duration) = match id.as_str() {
         "civilization:roasted_clam" => {
             let shell = ItemStack::of(key("civilization:clam_shell")?);
+            crate::journal::practice(h, p, "eat");
             if p.give_stack(h, shell.clone()).is_err() {
                 let _ = LivingRef::new(p.entity()).drop(h, shell, false, false);
             }
@@ -162,7 +164,7 @@ pub fn eaten(h: &mut dyn ServerHost, e: &LivingEntityUseItemFinishEvent) -> Opti
         .add_effect(h, &ActiveEffect::new(id, duration, 0, false, true, true));
     Some(())
 }
-fn cooked(id: &str) -> Option<&'static str> {
+pub(crate) fn cooked(id: &str) -> Option<&'static str> {
     match id {
         STICK => Some(HARD),
         "civilization:cattail_rhizome" => Some("roasted_cattail_rhizome"),
@@ -176,26 +178,19 @@ fn cooked(id: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-pub fn roast(
-    h: &mut dyn ServerHost,
-    l: LevelRef,
-    stack: &ItemStack,
-    id: &str,
-) -> Option<ItemStack> {
-    let output = if MEATS.contains(&id) {
-        key(&id.replace("minecraft:", "minecraft:cooked_"))?
+pub(crate) fn raw_key(id: &str) -> Option<ItemKey> {
+    key(id.strip_prefix("civilization:").unwrap_or(id))
+}
+pub(crate) fn cooked_key(id: &str) -> Option<ItemKey> {
+    if MEATS.contains(&id) {
+        key(&id.replace("minecraft:", "minecraft:cooked_"))
     } else {
-        key(cooked(id)?)?
-    };
-    let count = if id == "civilization:pine_cone" {
-        l.with_random(h, |r| 1 + (r.next_int() as u32 & 1))?
-    } else {
-        1
-    };
-    let mut result = ItemStack::new(output, count)?;
-    if id == STICK {
-        result.set_damage(stack.damage().min(23) * 2);
+        key(cooked(id)?)
     }
+}
+pub(crate) fn harden(stack: &ItemStack) -> Option<ItemStack> {
+    let mut result = ItemStack::of(key(HARD)?);
+    result.set_damage(stack.damage().min(23) * 2);
     Some(result)
 }
 fn blade(id: &str) -> bool {
@@ -238,7 +233,7 @@ pub fn hunt(h: &mut dyn ServerHost, e: &mut LivingDropsEvent) {
     if before != e.drops.len()
         && let Some(p) = attacker.and_then(|a| a.player(h))
     {
-        let _ = p.action_bar(h, Text::literal("用石矛、石刀或石片猎杀才能取得肉类"));
+        let _ = p.action_bar(h, crate::lang::tr("action.civilization.hunt"));
     }
 }
 pub use habitat::{blocks, click, drops, prevent_planting, spent_root};
@@ -271,7 +266,7 @@ mod tests {
         items(&mut ItemsEvent {
             items: &mut declared,
         });
-        assert_eq!(declared.len(), 23);
+        assert_eq!(declared.len(), 24);
         assert_eq!(declared.last().unwrap().max_stack_size, Some(32));
         for (item, &(id, _, _)) in declared.iter().zip(FOODS) {
             assert_eq!(item.max_stack_size, Some(16));

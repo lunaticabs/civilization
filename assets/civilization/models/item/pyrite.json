@@ -1,32 +1,42 @@
 {
-  "parent": "minecraft:block/block",
+  "parent": "minecraft:item/generated",
   "textures": {
-    "raw_gold_block": "minecraft:block/raw_gold_block",
-    "yellow_terracotta": "minecraft:block/yellow_terracotta",
-    "particle": "minecraft:block/raw_gold_block"
+    "layer0": "civilization:item/pyrite"
   },
   "display": {
-    "gui": {
+    "firstperson_righthand": {
       "rotation": [
-        25,
-        330,
+        0,
+        -70,
+        25
+      ],
+      "translation": [
+        -0.6,
+        3.8,
         0
       ],
       "scale": [
-        1.45,
-        1.45,
-        1.45
+        0.49,
+        0.49,
+        0.49
+      ]
+    },
+    "firstperson_lefthand": {
+      "rotation": [
+        0,
+        -70,
+        25
       ],
       "translation": [
-        0,
-        0,
+        -0.6,
+        3.8,
         0
+      ],
+      "scale": [
+        0.49,
+        0.49,
+        0.49
       ]
     }
-  },
-  "elements": [
-    {"from":[4,5,5],"to":[12,10,11],"faces":{"north":{"texture":"#raw_gold_block"},"east":{"texture":"#raw_gold_block"},"south":{"texture":"#raw_gold_block"},"west":{"texture":"#raw_gold_block"},"up":{"texture":"#raw_gold_block"},"down":{"texture":"#raw_gold_block"}},"rotation":{"axis":"y","angle":22.5,"origin":[8,8,8]}},
-    {"from":[5,8,6],"to":[10,12,10],"faces":{"north":{"texture":"#raw_gold_block"},"east":{"texture":"#raw_gold_block"},"south":{"texture":"#raw_gold_block"},"west":{"texture":"#raw_gold_block"},"up":{"texture":"#raw_gold_block"},"down":{"texture":"#raw_gold_block"}},"rotation":{"axis":"z","angle":-22.5,"origin":[8,8,8]}},
-    {"from":[8,6,4],"to":[11,9,7],"faces":{"north":{"texture":"#yellow_terracotta"},"east":{"texture":"#yellow_terracotta"},"south":{"texture":"#yellow_terracotta"},"west":{"texture":"#yellow_terracotta"},"up":{"texture":"#yellow_terracotta"},"down":{"texture":"#yellow_terracotta"}},"rotation":{"axis":"y","angle":22.5,"origin":[8,8,8]}}
-  ]
+  }
 }

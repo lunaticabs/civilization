@@ -16,13 +16,12 @@ pub fn register(r: &mut dyn Registrar) {
         cord: r.item_key(crate::tools::FIBER_CORD_ID),
         bundle: r.item_key(BUNDLE),
     };
-    r.register_crafting_recipe_serializer(BUNDLE, Craft::Pack(recipe));
-    r.register_crafting_recipe_serializer("civilization:unbundle_firewood", Craft::Unpack(recipe));
+    r.item_part(recipe.bundle, Unpack(recipe.cord));
+    r.register_crafting_recipe_serializer(BUNDLE, recipe);
 }
 
-pub(super) const STACK: u32 = 8;
-pub(super) const MAX: u8 = super::PILES.len() as u8;
-pub(super) const CAPACITY: i32 = MAX as i32 * STACK as i32;
+pub(crate) const STACK: u32 = 8;
+pub(crate) const MAX: u8 = super::PILES.len() as u8;
 pub(crate) const GROUPS: &str = "civilization:firewood_groups";
 const DATA: &str = "minecraft:custom_data";
 
@@ -57,7 +56,7 @@ fn resize(mut next: ItemStack, n: u8) -> Option<ItemStack> {
     Some(next)
 }
 
-pub(super) fn bundle(key: ItemKey, n: u8) -> Option<ItemStack> {
+pub(crate) fn bundle(key: ItemKey, n: u8) -> Option<ItemStack> {
     resize(ItemStack::of(key), n)
 }
 
@@ -108,12 +107,21 @@ fn pack<'a>(
 }
 
 #[derive(Clone, Copy)]
-enum Craft {
-    Pack(Recipe),
-    Unpack(Recipe),
+// The ordinary shapeless recipe yields one stack. Leave the smaller bundle
+// (or its cord) in the grid, including when the player shift-clicks.
+struct Unpack(ItemKey);
+
+#[mod_api::horizon_part]
+impl ItemPart for Unpack {
+    fn crafting_remainder(&self, _: &dyn Host, e: &mut CraftingRemainderEvent) {
+        *e.remainder = match groups(e.stack) {
+            1 => Some(ItemStack::of(self.0)),
+            n => resize(e.stack.clone(), n - 1),
+        };
+    }
 }
 
-impl CraftingRecipeKind for Craft {
+impl CraftingRecipeKind for Recipe {
     type Value = u8;
     fn codec(&self) -> Option<CraftingRecipeCodec<u8>> {
         Some(CraftingRecipeCodec::wire())
@@ -128,33 +136,19 @@ impl CraftingRecipeKind for Craft {
         self.assemble(value, grid).is_some()
     }
     fn assemble(&self, _: &u8, grid: CraftingGrid) -> Option<ItemStack> {
-        let mut cells = grid.cells.iter().flatten();
-        match self {
-            Self::Pack(k) if grid.width == 2 && grid.height == 2 => {
-                pack(cells, k.wood, k.cord, k.bundle)
-            }
-            Self::Unpack(k) => {
-                let s = cells.next()?;
-                if s.item() != k.bundle || s.count() != 1 || cells.next().is_some() {
-                    return None;
-                }
-                ItemStack::new(k.wood, STACK)
-            }
-            _ => None,
+        if grid.width != 2 || grid.height != 2 {
+            return None;
         }
+        pack(
+            grid.cells.iter().flatten(),
+            self.wood,
+            self.cord,
+            self.bundle,
+        )
     }
     fn remaining_items(&self, _: &u8, grid: CraftingGrid) -> Option<Vec<Option<ItemStack>>> {
-        let Self::Unpack(k) = self else { return None };
-        let slot = grid.cells.iter().position(Option::is_some)?;
-        let s = grid.cells[slot].as_ref()?;
-        let next = if groups(s) == 1 {
-            ItemStack::of(k.cord)
-        } else {
-            resize(s.clone(), groups(s) - 1)?
-        };
-        let mut remaining = vec![None; grid.cells.len()];
-        remaining[slot] = Some(next);
-        Some(remaining)
+        // Packing consumes the previous bundle, never unpack it as a side effect.
+        Some(vec![None; grid.cells.len()])
     }
 }
 
@@ -216,16 +210,23 @@ pub fn flush(h: &mut dyn ServerHost) {
         let result = transfer(h, menu, target);
         p.crafting_changed(h);
         if let Err(message) = result {
-            let _ = p.action_bar(h, Text::literal(message));
+            let _ = p.action_bar(h, crate::lang::tr(message));
+        } else {
+            crate::journal::master(h, p, BUNDLE);
         }
     }
 }
 
 fn transfer(h: &mut dyn ServerHost, menu: MenuRef, target: Target) -> Result<(), &'static str> {
-    let keys = super::KEYS.get().ok_or("柴火捆尚未注册")?;
+    let keys = super::KEYS
+        .get()
+        .ok_or("action.civilization.bundle.unregistered")?;
     let mut inputs = Vec::new();
     for slot in 1..=4 {
-        if let Some(s) = menu.slot(h, slot).ok_or("无法读取合成格")? {
+        if let Some(s) = menu
+            .slot(h, slot)
+            .ok_or("action.civilization.bundle.grid")?
+        {
             inputs.push((slot, s));
         }
     }
@@ -235,16 +236,16 @@ fn transfer(h: &mut dyn ServerHost, menu: MenuRef, target: Target) -> Result<(),
         keys.cord,
         keys.bundle,
     )
-    .ok_or("需要整组柴火，最多捆扎 4 组")?;
+    .ok_or("action.civilization.bundle.full_stacks")?;
     let dest = match target {
         Target::Cursor if menu.carried(h) == Some(None) => ItemPlace::PlayerCursor { menu },
-        Target::Cursor => return Err("请先放下光标上的物品"),
+        Target::Cursor => return Err("action.civilization.bundle.cursor"),
         Target::Inventory => ItemPlace::MenuSlot {
             menu,
             slot: (9..45)
                 .rev()
                 .find(|&slot| menu.slot(h, slot) == Some(None))
-                .ok_or("背包已满")?,
+                .ok_or("action.civilization.bundle.inventory")?,
         },
     };
     h.transaction(|h, tx| {
@@ -252,12 +253,12 @@ fn transfer(h: &mut dyn ServerHost, menu: MenuRef, target: Target) -> Result<(),
             let amount = if s.item() == keys.wood { s.count() } else { 1 };
             let source = ItemPlace::MenuSlot { menu, slot };
             if source.extract(h, tx, &ItemResource::of(&s), amount) != amount {
-                return Err("合成格扣料失败，材料已保留");
+                return Err("action.civilization.bundle.extract");
             }
         }
         let resource = ItemResource::of(&packed);
         if dest.insert(h, tx, &resource, 1) != 1 {
-            return Err("无法放入柴火捆，材料已保留");
+            return Err("action.civilization.bundle.insert");
         }
         Ok(())
     })
@@ -278,7 +279,7 @@ mod tests {
     }
     #[test]
     fn four_sizes() {
-        assert_eq!(CAPACITY, 32);
+        assert_eq!(u32::from(MAX) * STACK, 32);
         assert_eq!(read_groups(None), 1);
         for n in 1..=MAX {
             let Tag::Compound(data) = Tag::compound([(GROUPS, Tag::Int(n.into()))]) else {

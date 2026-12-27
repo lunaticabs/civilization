@@ -1,4 +1,4 @@
-"""Generate one continuous, bound stack of branches at each fill level."""
+"""Generate loose firewood and tied bundles at each fill level."""
 import json
 from math import cos, radians, sin, sqrt
 from pathlib import Path
@@ -160,13 +160,93 @@ def model(n):
     return {"type": "minecraft:model", "model": f"civilization:block/firewood_{n}"}
 
 
+def split_textures():
+    from forage_textures import png
+
+    # End grain curves around the narrow tip. The last two pixels along
+    # the convex edge are the bark seen in section.
+    palette = [bytes.fromhex(c + "ff") for c in (
+        "39251e 563622 775036 996139 b97742 cf9155 e1a762 ebba75 "
+        "f4cb8a ffe1aa").split()]
+    rim = [10, 11, 12, 13, 13, 14, 14, 14, 14, 14, 13, 13, 12, 11, 10, 9]
+    rng = Random(461)
+
+    def cut(x, y):
+        depth = rim[x] - y
+        if depth <= 0:
+            return rng.choice([0, 1, 1, 2])
+        if (x == 8 and y >= 11) or (x == 7 and 9 <= y <= 10):
+            return 3
+        if depth == 1:
+            return 8
+        radius = sqrt(((x-7)*1.25)**2 + (y+1)**2)
+        return (4, 5, 6, 6, 5, 7, 7, 6, 5, 7, 8, 6, 5, 7, 8, 7, 6)[int(radius)]
+
+    # Fibres turn around the dark eye and lighten towards the sapwood.
+    grain = [
+        "6546555556665566",
+        "7766776667677777",
+        "6666655555666665",
+        "5566566777566656",
+        "7666677788655666",
+        "6667777655687776",
+        "5556656433576666",
+        "7766655422477665",
+        "8877777433566777",
+        "7778888654677888",
+        "6655677888877777",
+        "7766677777788877",
+        "8888777666666778",
+        "7777888899988887",
+        "9998888888888999",
+        "5456677655456667",
+    ]
+    folder = ROOT / "textures/block"
+    png(folder / "firewood_end.png", [[palette[cut(x,y)] for x in range(16)] for y in range(16)])
+    png(folder / "firewood_grain.png", [[palette[int(v)] for v in row] for row in grain])
+
+
+def split_model():
+    return {"parent": "minecraft:block/block", "loader": "civilization:split_firewood",
+            "textures": {"bark": "civilization:block/tinder_rind",
+                         "end": "civilization:block/firewood_end",
+                         "grain": "civilization:block/firewood_grain", "particle": "#bark"}}
+
+
+def write_model(name, header, parts):
+    lines = [json.dumps(e, separators=(",", ":")) for e in parts]
+    content = json.dumps(header, indent=2)[:-2] + ',\n  "elements": [\n    '
+    content += ",\n    ".join(lines) + "\n  ]\n}\n"
+    (ROOT / f"models/{name}.json").write_text(content)
+
+
+def firewood_item():
+    first = {"rotation": [32, 163, 40], "translation": [-.45, 3.1, 0], "scale": [.6]*3}
+    third = {"rotation": [90, 55, -46], "translation": [0, 3, 1], "scale": [.75]*3}
+    display = {"gui": {"rotation": [-54, -27, 34], "scale": [1.15]*3},
+               "firstperson_righthand": first, "firstperson_lefthand": first,
+               "thirdperson_righthand": third, "thirdperson_lefthand": third,
+               "ground": {"rotation": [0, 0, 0], "translation": [0, 2, 0], "scale": [.65]*3}}
+    write(ROOT / "models/item/firewood.json", dict(split_model(), display=display))
+    write(ROOT / "items/firewood.json", {"model": {
+        "type": "minecraft:model", "model": "civilization:item/firewood"}})
+
+
 def generate():
-    stages = ("unlit", "small", "roaring", "banked", "ash")
+    stages = ("unlit", "small", "roaring", "banked", "ash", "coals", "hot_ash")
     variants = {f"stage={s}": {"model": f"civilization:block/hearth_{s}"} for s in stages}
     textures = {wood + suffix: "minecraft:block/" + wood + suffix
                 for wood in WOOD for suffix in ("", "_top")}
     textures.update(particle="minecraft:block/oak_log", cord="minecraft:block/stripped_birch_log",
                     knot="minecraft:block/stripped_oak_log")
+    split_textures()
+    firewood_item()
+    loose_variants = {}
+    for n in range(1, 5):
+        name = f"loose_firewood_{n}"
+        loose_variants[f"count={n}"] = {"model": f"civilization:block/{name}"}
+        write(ROOT / f"models/block/{name}.json", split_model())
+    write(ROOT / "blockstates/loose_firewood.json", {"variants": loose_variants})
     entries = []
     for n in range(1, len(PROFILES) + 1):
         variants[f"stage=stack_{n}"] = {"model": model(n)["model"]}
@@ -175,10 +255,7 @@ def generate():
         gui = {"rotation": [28, 328, 0], "translation": [0, (3, 2, 1.2, .4)[n - 1], 0],
                "scale": [scale] * 3}
         header = {"parent": "minecraft:block/block", "textures": textures, "display": {"gui": gui}}
-        lines = [json.dumps(e, separators=(",", ":")) for e in bundle(n)]
-        content = json.dumps(header, indent=2)[:-2] + ',\n  "elements": [\n    '
-        content += ",\n    ".join(lines) + "\n  ]\n}\n"
-        (ROOT / f"models/block/firewood_{n}.json").write_text(content)
+        write_model(f"block/firewood_{n}", header, bundle(n))
     write(ROOT / "blockstates/hearth.json", {"variants": variants})
     write(ROOT / "items/firewood_bundle.json", {"model": {
         "type": "minecraft:range_dispatch", "property": "civilization:firewood_groups",

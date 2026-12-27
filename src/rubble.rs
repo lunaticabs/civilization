@@ -16,6 +16,11 @@ use mod_api::{
 
 pub const SURFACE_RUBBLE_FEATURE_ID: &str = "civilization:surface_rubble_cluster";
 
+const QUARTZITE: &str = "civilization:quartzite_rubble";
+const BASALT_CHUNK: &str = "civilization:basalt_chunk";
+const QUARTZITE_PEBBLE: &str = "civilization:quartzite_pebble";
+pub(crate) const HAMMERSTONES: [&str; 2] = [BASALT_CHUNK, QUARTZITE_PEBBLE];
+
 struct RockDef {
     block_id: &'static str,
     item_id: &'static str,
@@ -69,18 +74,31 @@ const ROCK_DEFS: &[RockDef] = &[
     },
     RockDef {
         block_id: "civilization:basalt_rubble",
-        item_id: "civilization:basalt_chunk",
+        item_id: BASALT_CHUNK,
         custom_item: true,
         hardness: 0.25,
         sounds: "minecraft:basalt",
         map_color: 21, // COLOR_GRAY
     },
+    RockDef {
+        block_id: QUARTZITE,
+        item_id: QUARTZITE_PEBBLE,
+        custom_item: true,
+        hardness: 0.25,
+        sounds: "minecraft:stone",
+        map_color: 10,
+    },
 ];
 
 pub(crate) const FACINGS: [&str; 4] = ["north", "east", "south", "west"];
 
+// Jungle variants use the ordinary forest's rubble rules. Outcrops have
+// separate biome tags, including sandstone which only some forests get.
 pub(crate) const FOREST_BIOMES: &[&str] = &[
     "minecraft:forest",
+    "minecraft:jungle",
+    "minecraft:sparse_jungle",
+    "minecraft:bamboo_jungle",
     "minecraft:flower_forest",
     "minecraft:birch_forest",
     "minecraft:old_growth_birch_forest",
@@ -298,6 +316,8 @@ fn parse_count_property(serialized: &str) -> Option<u8> {
 struct SurfaceRubbleClusterFeature {
     rubble_blocks: Vec<(&'static str, BlockKey)>,
     ground_blocks: Vec<BlockKey>,
+    quartzite: BlockKey,
+    water: BlockKey,
 }
 
 impl SurfaceRubbleClusterFeature {
@@ -313,6 +333,8 @@ impl SurfaceRubbleClusterFeature {
         Self {
             rubble_blocks,
             ground_blocks,
+            quartzite: r.block_key(QUARTZITE),
+            water: r.block_key("minecraft:water"),
         }
     }
 
@@ -402,6 +424,23 @@ fn try_place_rubble(
     let ground = context.block(below)?;
     if context.is_air(ground) || !feature.is_natural_ground(context, ground.block()) {
         return None;
+    }
+
+    // A river biome can extend well up a slope. Keep pebbles within three
+    // blocks of water, on dry ground at most one block above the waterline.
+    if rubble_block == feature.quartzite {
+        let near_water = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dz)| {
+            (1..=3).any(|d| {
+                (1..=2).any(|dy| {
+                    context
+                        .block([x + dx * d, y - dy, z + dz * d])
+                        .is_some_and(|s| s.block() == feature.water)
+                })
+            })
+        });
+        if !near_water {
+            return None;
+        }
     }
 
     let state = context.state_with(rubble_block, &[("count", count_str), ("facing", facing)]);
@@ -618,6 +657,12 @@ pub fn register(r: &mut dyn Registrar) {
 
     add_surface_features(
         r,
+        "quartzite_riverbank",
+        &[&["minecraft:river"]],
+        "civilization:quartzite_riverbank",
+    );
+    add_surface_features(
+        r,
         "pyrite_rubble_common",
         &[&["minecraft:river", "minecraft:stony_shore"], HILL_BIOMES, MOUNTAIN_BIOMES],
         "civilization:pyrite_rubble_common",
@@ -690,4 +735,48 @@ pub fn register(r: &mut dyn Registrar) {
         ],
         "civilization:obsidian_rubble_common",
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mod_api::serde_json;
+    use std::fs;
+
+    const JUNGLES: [&str; 3] = [
+        "minecraft:jungle",
+        "minecraft:sparse_jungle",
+        "minecraft:bamboo_jungle",
+    ];
+
+    #[test]
+    fn jungles_share_the_forest_rubble_group() {
+        assert!(FOREST_BIOMES.contains(&"minecraft:forest"));
+        for biome in JUNGLES {
+            assert!(FOREST_BIOMES.contains(&biome), "{biome}");
+        }
+    }
+
+    #[test]
+    fn jungle_outcrop_tags_match_ordinary_forest() {
+        let tags = "data/civilization/tags/worldgen/biome/has_structure";
+        for rock in [
+            "flint",
+            "basalt",
+            "limestone",
+            "obsidian",
+            "sandstone",
+            "pyrite",
+        ] {
+            let path = format!("{tags}/{rock}_outcrop.json");
+            let tag: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let biomes = tag["values"].as_array().unwrap();
+            let includes = |id: &str| biomes.iter().any(|b| b == id);
+            let forest = includes("minecraft:forest");
+            assert_eq!(forest, rock != "pyrite", "{rock}");
+            for biome in JUNGLES {
+                assert_eq!(includes(biome), forest, "{biome} / {rock}");
+            }
+        }
+    }
 }

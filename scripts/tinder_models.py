@@ -20,13 +20,13 @@ def box(a, b, texture, rotation=None, ends=None):
     return part
 
 
-def model(name, parts, scale=1, shift=0):
+def model(name, parts, scale=1, shift=0, *, materials=None, transforms=None):
     textures = {face["texture"][1:] for p in parts for face in p["faces"].values()}
     header = {"parent": "minecraft:block/block",
-              "textures": {t: "minecraft:block/" + t for t in sorted(textures)},
-              "display": {"gui": {"rotation": [25, 330, 0], "scale": [scale]*3,
+              "textures": materials or {t: "minecraft:block/" + t for t in sorted(textures)},
+              "display": transforms or {"gui": {"rotation": [25, 330, 0], "scale": [scale]*3,
                                   "translation": [0, shift, 0]}}}
-    header["textures"]["particle"] = "minecraft:block/" + parts[0]["faces"]["north"]["texture"][1:]
+    header["textures"]["particle"] = header["textures"][parts[0]["faces"]["north"]["texture"][1:]]
     body = ",\n    ".join(json.dumps(p, separators=(",", ":")) for p in parts)
     (ROOT / f"models/{name}.json").write_text(json.dumps(header, indent=2)[:-2] +
                                              ',\n  "elements": [\n    ' + body + '\n  ]\n}\n')
@@ -36,6 +36,15 @@ def item(name, parts, scale=1, shift=0):
     model("item/" + name, parts, scale, shift)
     write("items/" + name, {"model": {"type": "minecraft:model",
                                       "model": "civilization:item/" + name}})
+
+
+def sprite_item(name, *, held=None):
+    ref = "civilization:item/" + name
+    sprite = {"parent": "minecraft:item/generated", "textures": {"layer0": ref}}
+    if held:
+        sprite["display"] = {"firstperson_righthand": held, "firstperson_lefthand": held}
+    write("models/item/" + name, sprite)
+    write("items/" + name, {"model": {"type": "minecraft:model", "model": ref}})
 
 
 def variants(name, states):
@@ -73,43 +82,100 @@ def cattails():
         model("block/cattail_" + stage, parts)
     variants("cattail", [("stage="+s, "cattail_"+s, 0) for s in ("base", "ripe", "picked")])
     item("cattail_head", heads[:2] + [box([5.6, 1, 8.6], [6.4, 9, 9.4], "bamboo_block")])
-    write("models/item/cattail_fluff", {
-        "parent": "minecraft:item/generated",
-        "textures": {"layer0": "civilization:item/cattail_fluff"}})
-    write("items/cattail_fluff", {"model": {"type": "minecraft:model",
-                                         "model": "civilization:item/cattail_fluff"}})
+    sprite_item("cattail_fluff")
+
+
+def display(scale, tilt=0, cap=False):
+    # Raise small pieces into view and turn the split face towards the player.
+    held = {"rotation": [12, 208, tilt], "translation": [0 if cap else -1, 3.6, 0], "scale": [.41]*3}
+    return {"gui": {"rotation": [20, 155 if cap else 330, tilt], "scale": [scale]*3},
+            "firstperson_righthand": held, "firstperson_lefthand": held}
+
+
+def tinder_item(name, parts, scale, tilt):
+    textures = {f["texture"][1:] for part in parts for f in part["faces"].values()}
+    model("item/" + name, parts, materials={t: "civilization:block/tinder_" + t
+                                           for t in sorted(textures)},
+          transforms=display(scale, tilt))
+    write("items/" + name, {"model": {"type": "minecraft:model",
+                                      "model": "civilization:item/" + name}})
 
 
 def deadwood():
-    # The same curved mesh is baked for the inventory and the four trunk facings.
+    from tinder_textures import generate
+    generate(ROOT / "textures/block")
     write("models/block/tinder_fungus", {
         "parent": "minecraft:block/block", "loader": "civilization:hoof_fungus",
-        "textures": {"particle": "minecraft:block/mushroom_stem",
-                     "cap": "minecraft:block/mushroom_stem",
-                     "ring": "minecraft:block/stripped_pale_oak_log",
-                     "lip": "minecraft:block/stripped_pale_oak_log",
-                     "pores": "minecraft:block/mushroom_stem"},
-        "display": {"gui": {"rotation": [25, 330, 0], "scale": [.91]*3,
-                            "translation": [0, 1, 0]}}})
+        "textures": {"particle": "civilization:block/tinder_shell",
+                     "cap": "civilization:block/tinder_shell",
+                     "cut": "civilization:block/tinder_cut",
+                     "pores": "civilization:block/tinder_pores"},
+        "display": display(.96, cap=True)})
     variants("tinder_fungus", [("facing="+f, "tinder_fungus", i*90) for i, f in enumerate(FACES[:4])])
     write("items/tinder_fungus", {"model": {"type": "minecraft:model",
                                              "model": "civilization:block/tinder_fungus"}})
-    item("fungus_flesh", [box([2, 5, 4], [14, 8, 12], "stripped_oak_log"),
-                          box([3, 8, 5], [13, 10, 11], "brown_mushroom_block")])
-    item("amadou", [box([2, 5, 5], [13, 9, 12], "brown_wool"),
-                    box([4, 7, 4], [14, 11, 10], "brown_mushroom_block", ("z", 22.5, [8]*3)),
-                    box([1, 8, 6], [8, 10, 9], "stripped_spruce_log", ("z", -22.5, [8]*3))])
-    rotten = [box([0, 0, 0], [16, 16, 16], "stripped_dark_oak_log", ends="dark_oak_log_top")]
-    for x, z, w, d in [(0, 0, 4, 16), (12, 0, 4, 16), (4, 0, 8, 3), (4, 13, 8, 3)]:
-        rotten.append(box([x, -.04, z], [x+w, 16.04, z+d], "spruce_log"))
-    for x, z in [(5, 5), (9, 7), (6, 10)]:
-        rotten.append(box([x, -.08, z], [x+2, 16.08, z+2], "brown_terracotta"))
-    model("block/rotted_log", rotten)
-    write("blockstates/rotted_log", {"variants": {"axis="+a: {"model": "civilization:block/rotted_log",
-          "x": 90, "y": rot} for a, rot in [("x", 90), ("z", 0)]}})
-    item("punkwood", [box([2, 4, 5], [14, 9, 11], "stripped_spruce_log"),
-                      box([4, 8, 6], [12, 11, 10], "brown_mushroom_block", ("z", -22.5, [8]*3)),
-                      box([1, 6, 6], [6, 10, 9], "spruce_log")])
+
+    # A wedge cut across the pore tubes, with a thin strip of crust on the back.
+    flesh = []
+    for z, left, right, base, top in [
+        (4, 5, 11, 6.7, 8), (5, 3, 13, 6.2, 8.9), (6, 2, 14, 6, 9.5),
+        (7, 1.5, 14.5, 5.9, 10), (8, 1.8, 14.2, 5.8, 10.4),
+        (9, 2.4, 13.8, 5.9, 10.7), (10, 3.2, 12.6, 6, 10.8),
+        (11, 4.5, 11, 6.2, 10.5)
+    ]:
+        flesh.append(box([left, base, z], [right, base+.75, z+1], "pores"))
+        flesh.append(box([left, base+.75, z], [right, top, z+1], "cut", ends="felt"))
+    flesh += [box([4, 10.7, 9.25], [11, 11.2, 11.1], "rind"),
+              box([5, 10.5, 11.1], [10, 10.88, 12], "rind")]
+    tinder_item("fungus_flesh", flesh, 1.04, -12)
+
+    # Thin folds of beaten felt. Tufts project from alternating torn edges.
+    felt = []
+    for x, y, z, w, d, angle in [
+        (8.5, 6, 8, 10, 6, -22.5), (7.5, 7.3, 8, 11, 7, 22.5),
+        (8.2, 8.6, 8, 10, 6, 0), (7.5, 9.9, 8, 8, 5, -22.5)
+    ]:
+        for i, (offset, width) in enumerate([(-.4, w-2), (0, w), (.4, w-1.5)]):
+            a, b = x-width/2, z+d*offset
+            rot = ("y", angle, [x, y, z])
+            half = .1*d if offset else .3*d
+            felt.append(box([a, y-.7, b-half], [a+width, y+.7, b+half],
+                            "felt", rot, ends="nap"))
+            tip = a+width if i == 1 else a
+            felt.append(box([tip-1.2, y-.38, b-.36], [tip+1.2, y+.5, b+.36], "nap", rot))
+    tinder_item("amadou", felt, 1.09, 8)
+
+    write("models/block/rotted_log", {
+        "parent": "minecraft:block/cube_column",
+        "textures": {"side": "civilization:block/rotted_log",
+                     "end": "civilization:block/rotted_log_top"}})
+    log = "civilization:block/rotted_log"
+    write("blockstates/rotted_log", {"variants": {
+        "axis=y": {"model": log},
+        "axis=x": {"model": log, "x": 90, "y": 90},
+        "axis=z": {"model": log, "x": 90}}})
+    # Ragged split along the grain. A few dark scales still cling to the back.
+    punk = [
+        box([2.4, 5.6, 5.5], [12.5, 8.9, 10.3], "split"),
+        box([4.3, 4.7, 6.2], [13.5, 5.6, 10.1], "rind"),
+        box([1.7, 5.1, 8.7], [10.6, 7.4, 11.3], "rind"),
+        box([3.8, 7.4, 9.6], [12, 9.5, 10.9], "rind"),
+        box([5, 5, 4.9], [10.5, 6.4, 6.5], "rind"),
+        box([3.1, 6.4, 4.6], [13.3, 8.1, 5.5], "heart"),
+        box([1.4, 7.2, 4.2], [8, 7.9, 4.6], "split"),
+        box([5.8, 8.1, 4.8], [14.2, 8.7, 5.5], "heart"),
+    ]
+    for i, (left, right, height) in enumerate([
+        (2.9, 12.9, 9.6), (1.3, 11.6, 10.4), (3.4, 13.7, 10),
+        (2, 14.7, 10.9), (3.9, 12, 10.3), (2.6, 11.4, 9.7)
+    ]):
+        z = 5.5 + .75*i
+        punk.append(box([left, 8.65, z], [right, height, z+.75], "heart" if i != 2 else "split"))
+    for x, y, z, angle in [(4, 10.2, 6.5, -22.5), (10.4, 10.6, 8, 22.5),
+                            (12.2, 8.2, 5, 22.5), (5, 9.9, 8.7, -22.5)]:
+        punk.append(box([x-2.2, y-.28, z-.29], [x+2.2, y+.28, z+.29],
+                        "heart", ("z", angle, [x, y, z])))
+    tinder_item("punkwood", punk, 1.04, -17)
     item("birch_bark", [box([2, 4, 4], [14, 6, 12], "birch_log"),
                         box([2, 6, 4], [5, 10, 12], "birch_log", ("z", 22.5, [3, 6, 8])),
                         box([10, 6, 4], [14, 8, 12], "stripped_birch_log")])
@@ -127,12 +193,9 @@ def pyrite():
         model("block/pyrite_rubble_"+str(i), cubes)
     variants("pyrite_rubble", [(f"count={i},facing={f}", f"pyrite_rubble_{i}", j*90)
                                for i in range(1, 4) for j, f in enumerate(FACES[:4])])
-    # Rubble is scattered on the ground, but the player grips one nodule.
-    item("pyrite", [
-        box([4, 5, 5], [12, 10, 11], "raw_gold_block", ("y", 22.5, [8]*3)),
-        box([5, 8, 6], [10, 12, 10], "raw_gold_block", ("z", -22.5, [8]*3)),
-        box([8, 6, 4], [11, 9, 7], "yellow_terracotta", ("y", 22.5, [8]*3))
-    ], 1.45)
+    # Keep the broad crystal face in view on both sides of the screen.
+    sprite_item("pyrite", held={"rotation": [0, -70, 25], "translation": [-.6, 3.8, 0],
+                                "scale": [.49]*3})
 
 
 if __name__ == "__main__":

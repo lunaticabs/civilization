@@ -1,3 +1,12 @@
 {
-  "type": "civilization:fungus_flesh"
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "civilization:tinder_fungus",
+    "#civilization:cutting_tools"
+  ],
+  "result": {
+    "id": "civilization:fungus_flesh",
+    "count": 1
+  }
 }

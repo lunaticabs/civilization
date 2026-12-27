@@ -566,7 +566,7 @@ def build():
     nuts()
     tools()
     generate(ROOT/'textures/block', USED)
-    for recipe in ('digging_stick', 'roasted_hazelnut'):
+    for recipe in ('digging_stick',):
         resource('recipe/'+recipe, {'type': 'civilization:'+recipe})
 
 

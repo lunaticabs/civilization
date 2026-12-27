@@ -1,66 +1,83 @@
-//! Shapeless recipes. The tool stays in its own grid cell with one point of wear.
+//! Cutting uses standard recipes so both the recipe book and viewers see the inputs.
 use super::*;
+use crate::rubble::HAMMERSTONES;
 
-struct Process {
-    input: ItemKey,
-    output: ItemKey,
-    tools: Vec<(ItemKey, u32)>,
-    hammer: bool,
+struct Cutter(u32);
+
+#[mod_api::horizon_part]
+impl ItemPart for Cutter {
+    fn crafting_remainder(&self, _: &dyn Host, e: &mut CraftingRemainderEvent) {
+        let damage = e.stack.damage().saturating_add(1);
+        // Knapped flakes carry a quality-dependent max_damage override.
+        let limit = match e
+            .stack
+            .components()
+            .and_then(|c| c.as_nbt().get(&"minecraft:max_damage".into()))
+        {
+            Some(Tag::Int(n)) if *n > 0 => *n as u32,
+            _ => self.0,
+        };
+        *e.remainder = (damage < limit).then(|| {
+            let mut tool = e.stack.clone();
+            tool.set_damage(damage);
+            tool
+        });
+    }
 }
 
+// Keep wear recipe-specific so griddles still consume their basalt.
+struct Crush {
+    input: ItemKey,
+    output: ItemKey,
+    stones: [ItemKey; HAMMERSTONES.len()],
+}
+
+pub(crate) const CRUSHING: [(&str, &str); 2] = [
+    ("civilization:hazelnut", "civilization:hazelnut_kernel"),
+    (FLESH, AMADOU),
+];
+
 pub(super) fn register(r: &mut dyn Registrar) {
-    let blades: Vec<_> = crate::tools::FLAKE_IDS
+    for id in crate::tools::FLAKE_IDS
         .iter()
         .chain(crate::tools::KNIFE_IDS)
-        .map(|id| (r.item_key(id), crate::tools::tool_durability(id)))
-        .collect();
-    let stones = ["civilization:basalt_chunk", "minecraft:cobblestone"]
-        .map(|id| (r.item_key(id), 16))
-        .to_vec();
-    for (input, output, tools, hammer) in [
-        (
-            "minecraft:stick",
-            crate::forage::STICK,
-            blades.clone(),
-            false,
-        ),
-        (
-            "civilization:hazelnut",
-            "civilization:roasted_hazelnut",
-            stones.clone(),
-            true,
-        ),
-        (FUNGUS, FLESH, blades, false),
-        (FLESH, AMADOU, stones, true),
-    ] {
-        let recipe = Process {
+    {
+        let key = r.item_key(id);
+        r.item_part(key, Cutter(crate::tools::tool_durability(id)));
+    }
+    let stones = HAMMERSTONES.map(|id| r.item_key(id));
+    for (input, output) in CRUSHING {
+        let recipe = Crush {
             input: r.item_key(input),
             output: r.item_key(output),
-            tools,
-            hammer,
+            stones,
         };
         r.register_crafting_recipe_serializer(output, recipe);
     }
 }
-impl Process {
-    fn tool(&self, grid: &CraftingGrid) -> Option<(usize, u32)> {
-        let mut found = false;
-        let mut tool = None;
-        for (i, s) in grid.cells.iter().enumerate() {
-            let Some(s) = s else { continue };
-            if s.item() == self.input && !found {
-                found = true
-            } else if tool.is_none() {
-                let (_, life) = self.tools.iter().find(|(k, _)| *k == s.item())?;
-                tool = Some((i, *life));
-            } else {
-                return None;
-            }
+
+impl Crush {
+    fn hammer(&self, grid: &CraftingGrid) -> Option<usize> {
+        let mut cells = grid
+            .cells
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i, s.as_ref()?.item())));
+        let (i, a) = cells.next()?;
+        let (j, b) = cells.next()?;
+        if cells.next().is_some() {
+            None
+        } else if a == self.input && self.stones.contains(&b) {
+            Some(j)
+        } else if b == self.input && self.stones.contains(&a) {
+            Some(i)
+        } else {
+            None
         }
-        if found { tool } else { None }
     }
 }
-impl CraftingRecipeKind for Process {
+
+impl CraftingRecipeKind for Crush {
     type Value = u8;
     fn codec(&self) -> Option<CraftingRecipeCodec<u8>> {
         Some(CraftingRecipeCodec::wire())
@@ -72,29 +89,26 @@ impl CraftingRecipeKind for Process {
         Ok("{}".into())
     }
     fn matches(&self, _: &u8, grid: CraftingGrid) -> bool {
-        self.tool(&grid).is_some()
+        self.hammer(&grid).is_some()
     }
     fn assemble(&self, _: &u8, grid: CraftingGrid) -> Option<ItemStack> {
-        self.tool(&grid)?;
+        self.hammer(&grid)?;
         Some(ItemStack::of(self.output))
     }
     fn remaining_items(&self, _: &u8, grid: CraftingGrid) -> Option<Vec<Option<ItemStack>>> {
-        let (i, life) = self.tool(&grid)?;
+        let i = self.hammer(&grid)?;
         let mut rem = vec![None; grid.cells.len()];
         let mut tool = grid.cells[i].clone()?;
         let damage = tool.damage().saturating_add(1);
-        if damage < life {
-            if self.hammer {
-                // Only the stone used as a hammer becomes a single damageable tool.
-                tool.set_count(1).ok()?;
-                let Tag::Compound(patch) = Tag::compound([
-                    ("minecraft:max_stack_size", Tag::Int(1)),
-                    ("minecraft:max_damage", Tag::Int(life as i32)),
-                ]) else {
-                    unreachable!()
-                };
-                tool.apply_components(&patch).ok()?;
-            }
+        if damage < 16 {
+            tool.set_count(1).ok()?;
+            let Tag::Compound(patch) = Tag::compound([
+                ("minecraft:max_stack_size", Tag::Int(1)),
+                ("minecraft:max_damage", Tag::Int(16)),
+            ]) else {
+                unreachable!()
+            };
+            tool.apply_components(&patch).ok()?;
             tool.set_damage(damage);
             rem[i] = Some(tool);
         }

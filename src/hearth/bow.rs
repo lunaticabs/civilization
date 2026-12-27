@@ -3,8 +3,8 @@ use super::*;
 use std::sync::Mutex;
 
 pub const BOARD: &str = "civilization:fireboard";
-const BOW: &str = "civilization:fire_bow";
-const TICKS: i32 = 15 * 20;
+pub(super) const BOW: &str = "civilization:fire_bow";
+pub(super) const TICKS: i32 = 15 * 20;
 const COST: i32 = 8;
 const DURABILITY: i32 = COST * 4;
 const ASH_LAYER: i32 = 3;
@@ -163,17 +163,7 @@ impl BlockEntityPart for BoardPart {
         let Some(stack) = b.content(k) else { return };
         let d = &mut *e.draw;
         let loose = matches!(b.layer, 1 | 2);
-        for i in 0..if loose { 3 } else { 1 } {
-            d.push();
-            d.translate([0.5, if loose { 0.245 } else { 0.19 }, 0.5]);
-            d.rotate_about([0., 1., 0.], 12. + 60. * i as f32, [0.; 3]);
-            if loose {
-                d.rotate_about([1., 0., 0.], 62., [0.; 3]);
-            }
-            d.scale([0.55, 0.38, 0.55]);
-            d.item(&stack, ItemDisplayContext::None, None, 0);
-            d.pop();
-        }
+        draw_layer(d, &stack, loose);
         // Covered boards must stay live so the next stroke can start without
         // rewriting the block entity or persisting an animation across saves.
         if b.end > 0 || b.layer == ASH_LAYER {
@@ -210,6 +200,28 @@ impl BlockEntityPart for BoardPart {
             d.pop();
         }
     }
+}
+
+pub(crate) fn draw_layer(d: &mut dyn BlockEntityDrawContext, stack: &ItemStack, loose: bool) {
+    for i in 0..if loose { 3 } else { 1 } {
+        d.push();
+        d.translate([0.5, if loose { 0.245 } else { 0.19 }, 0.5]);
+        d.rotate_about([0., 1., 0.], 12. + 60. * i as f32, [0.; 3]);
+        if loose {
+            d.rotate_about([1., 0., 0.], 62., [0.; 3]);
+        }
+        d.scale([0.55, 0.38, 0.55]);
+        d.item(stack, ItemDisplayContext::None, None, 0);
+        d.pop();
+    }
+}
+
+pub(crate) fn smoke_period(progress: f32) -> Option<u64> {
+    (progress > 100. / TICKS as f32).then_some(if progress > 220. / TICKS as f32 {
+        4
+    } else {
+        12
+    })
 }
 
 fn smoke(h: &mut dyn ServerHost, l: LevelRef, [x, y, z]: [i32; 3]) {
@@ -293,7 +305,7 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             if be.replace_data(h, b.save()).ok()? && !creative {
                 let _ = living.set_hand_item(h, Hand::Main, e.click.stack?.clone().shrink(1));
             }
-            "手持火弓，按住右键钻火 15 秒"
+            Text::translate("action.civilization.board.drill", vec![number(TICKS / 20)])
         }
         "" => {
             if let Some(stack) = b.content(KEYS.get()?) {
@@ -306,24 +318,27 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             } else if p.entity().is_shift_key_down(h)? {
                 l.remove_block(h, pos, false);
             } else {
-                let _ = p.action_bar(h, Text::literal("铺上香蒲绒或干草窝，潜行空手收起钻火板"));
+                let _ = p.action_bar(h, tr("action.civilization.board.hint"));
             }
             return Some(());
         }
-        BOW if b.end > 0 || b.layer == ASH_LAYER => "空手右键取下",
+        BOW if b.end > 0 || b.layer == ASH_LAYER => tr("action.civilization.board.collect"),
         BOW if b.layer != 0 => {
             if !creative && p.food(h)?.level < COST {
-                "钻火需要 8 点饱食度"
+                Text::translate("action.civilization.board.hunger", vec![number(COST)])
             } else if !creative && e.click.stack?.damage() > (DURABILITY - COST) as u32 {
-                "火弓耐久不足"
+                tr("action.civilization.board.worn")
             } else if ember::wet(h, p, l) || climate(h, l, pos).1 == 0 {
-                "请在干燥处钻火"
+                tr("action.civilization.board.wet")
             } else {
                 let player = p.uuid();
                 if ACTIVE.lock().unwrap().iter().any(|a| a.player == player) {
                     return Some(());
                 }
                 let slot = p.selected_slot(h)?;
+                if !crate::stance::Task::Drill.start(h, p, pos) {
+                    return Some(());
+                }
                 if living.start_using_item(h, Hand::Main) {
                     ACTIVE.lock().unwrap().push(Session {
                         player,
@@ -338,10 +353,10 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
                 return Some(());
             }
         }
-        _ if b.layer == 0 => "在钻火板上铺香蒲绒或干草窝",
-        _ => "空手取下引火物",
+        _ if b.layer == 0 => tr("action.civilization.board.tinder"),
+        _ => tr("action.civilization.board.remove"),
     };
-    let _ = p.action_bar(h, Text::literal(msg));
+    let _ = p.action_bar(h, msg);
     Some(())
 }
 
@@ -354,13 +369,12 @@ impl Session {
         let l = p.level(h)?;
         let living = LivingRef::new(p.entity());
         let [x, y, z] = self.pos;
-        let [a, b, c] = p.entity().position(h)?;
+        let feet = p.entity().position(h)?;
         if p.dimension(h)?.to_string() != self.dimension
             || p.is_spectator(h)?
             || !p.entity().is_alive(h)?
             || !p.may_interact(h, self.pos)?
-            || (a - x as f64 - 0.5).powi(2) + (b - y as f64).powi(2) + (c - z as f64 - 0.5).powi(2)
-                > 25.
+            || !crate::stance::Task::Drill.close(feet, self.pos)
             || p.selected_slot(h)? != self.slot
             || living.used_item_hand(h)? != Hand::Main
             || living.item_use_remaining(h)? <= 0
@@ -397,7 +411,9 @@ impl Session {
                 0.85 + self.age as f32 / 600.,
             );
         }
-        if self.age > 100 && self.age % if self.age > 220 { 4 } else { 12 } == 0 {
+        if smoke_period(self.age as f32 / TICKS as f32)
+            .is_some_and(|period| (self.age as u64).is_multiple_of(period))
+        {
             smoke(h, l, self.pos);
         }
         if self.age == TICKS {
@@ -405,7 +421,14 @@ impl Session {
             if !be.replace_data(h, board.save()).ok()? {
                 return None;
             }
-            let _ = p.action_bar(h, Text::literal("火绒已燃，空手右键取下 · 10 秒"));
+            crate::journal::practice(h, p, "drill");
+            let _ = p.action_bar(
+                h,
+                Text::translate(
+                    "action.civilization.board.lit",
+                    vec![number(ember::SHORT_TICKS / 20)],
+                ),
+            );
             return Some(false);
         }
         Some(true)

@@ -14,6 +14,9 @@
     "minecraft:sunflower_plains",
     "minecraft:meadow",
     "minecraft:forest",
+    "minecraft:jungle",
+    "minecraft:sparse_jungle",
+    "minecraft:bamboo_jungle",
     "minecraft:birch_forest"
   ]
 }

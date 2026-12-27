@@ -1,0 +1,40 @@
+Civilization · 史前生存
+Minecraft Java 版 26.4.1 / Horizon nightly-2026-12-25-0342a42
+
+Civilization 0.1.0 · Alpha · 作者 lunaticabs
+这是测试版，目前只完成了旧石器时代的大部分内容，后续时代尚未开放。
+上架后可按下列步骤从 Horizon 安装单个模组。
+
+1. 在 Horizon 左栏点「＋」，新建一个 Horizon 实例，选择上面的游戏版本。也可以选已有的兼容实例。
+2. 选中该实例，在顶部「模组」里选择 Horizon 来源和「模组」类别。搜索 Civilization，核对作者 lunaticabs 后点安装。
+3. 回到该实例的「主页」，在「世界」左边的「已安装的模组」里找到 Civilization。若显示「关闭」，检查这一行右侧的开关。
+4. 原生模组会以你的用户权限运行。确认信任来源后，再允许启用和构建。首次构建请保持联网。
+5. 启动后在游戏主菜单的「模组」里确认 Civilization 已加载。建议用新生存世界试玩，旧世界请先备份，新地物会在新生成的区块出现。
+
+联机时，服务端和所有玩家都要安装相同版本的 Civilization。
+模组跟随游戏语言。在「选项 → 语言」里选择「简体中文」或「English (US)」。同一服务器上的玩家可分别选择。
+
+第一天
+按 E 打开背包，再按 J 翻阅《文明手记》的「探索线索」。
+空手右击地上的碎石堆，试着找一块燧石。沿着河岸找找能用作锤石的卵石。
+拿着燧石潜行右击硬地，空手右击石核选型。用锤石试敲，等指针进入绿区再点击。
+
+Civilization · Prehistoric Survival
+Minecraft Java Edition 26.4.1 / Horizon nightly-2026-12-25-0342a42
+
+Civilization 0.1.0 · Alpha · by lunaticabs
+This test release covers most of the Paleolithic era. Later eras are not yet playable.
+Once the standalone mod is listed, install it through Horizon.
+
+1. Select a compatible Horizon instance or use the + button in the sidebar to create one with the version above.
+2. Open Mods, select Horizon as the source, and search for Civilization in the mods category. Check that the author is lunaticabs, then install it.
+3. On the instance home page, find Civilization under Installed Mods beside Worlds. Check the switch on the right if the mod is disabled.
+4. Native mods run with your account's permissions. Review the source and allow the build only if you trust it. Stay online for the first build.
+5. Launch the game and check that Civilization appears under Mods on the main menu. Start a new survival world or back up your existing one. New resources appear in newly generated chunks.
+
+The server and all players need the same mod version. Each player can choose English (US) or 简体中文 in Options → Language.
+
+Your first day
+Press E to open your inventory, then J to read Clues in the Field Journal.
+Right-click loose stones with an empty hand to find flint. Look for a quartzite pebble on a riverbank to use as a hammerstone.
+Sneak and right-click solid ground with the flint. Right-click the core empty-handed to change shape. Right-click with the hammerstone, then click when the pointer enters the green zone.
