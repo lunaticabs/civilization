@@ -27,6 +27,13 @@ macro_rules! site {
 }
 const SITES: &[Site] = &[
     site!(
+        "bitumen_seep",
+        "bitumen",
+        Litter,
+        0.12,
+        "desert badlands eroded_badlands wooded_badlands"
+    ),
+    site!(
         "blackberry_bush",
         "blackberry",
         Bush,
@@ -290,7 +297,7 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
                 {
                     return Some(());
                 }
-                if cactus && held.is_empty() {
+                if cactus && held.is_empty() && !crate::paleo::braced(h, p) {
                     p.entity().hurt(h, "minecraft:cactus", 1., None, None);
                 }
             }
@@ -396,7 +403,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
         r.block_part(plant, Plant(s.kind));
         let soils = match s.kind {
             Clam => "sand gravel mud dirt clay",
-            _ if s.food == "prickly_pear" => {
+            _ if matches!(s.food, "prickly_pear" | "bitumen") => {
                 "sand red_sand terracotta orange_terracotta grass_block dirt coarse_dirt"
             }
             _ => "grass_block dirt coarse_dirt podzol rooted_dirt mud moss_block mycelium",
@@ -503,7 +510,7 @@ mod tests {
         blocks(&mut BlocksEvent {
             blocks: &mut declared,
         });
-        assert_eq!(declared.len(), 12);
+        assert_eq!(declared.len(), 13);
         assert_eq!(
             declared
                 .iter()
@@ -514,7 +521,7 @@ mod tests {
         for (b, s) in declared.iter().zip(SITES) {
             assert_eq!(b.default_state.contains_key("fruited"), s.kind == Bush);
             assert_eq!(b.default_state.contains_key("waterlogged"), s.kind == Clam);
-            assert!(FOODS.iter().any(|f| f.0 == s.food));
+            assert!(s.food == "bitumen" || FOODS.iter().any(|f| f.0 == s.food));
         }
     }
 }

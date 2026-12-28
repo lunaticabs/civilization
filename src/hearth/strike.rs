@@ -166,6 +166,7 @@ fn impact(h: &mut dyn ServerHost, hit: Strike) -> Option<()> {
         return None;
     }
     if lit {
+        super::pioneer(h, p, l);
         crate::journal::result(h, p, PYRITE, Some("spark"));
         if !p.is_creative(h)? {
             let _ = living.set_hand_item(h, Hand::Main, stone.shrink(1));

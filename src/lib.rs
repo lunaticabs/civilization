@@ -5,11 +5,13 @@ mod journal;
 mod knapping;
 mod lang;
 mod outcrop;
+mod paleo;
 mod rubble;
 mod stance;
 mod tinder;
 mod tools;
 mod trees;
+mod wildlife;
 
 use mod_api::{
     self, BlockDropsEvent, BlocksEvent, BreakBlockEvent, Flow, Hooks, HostSide, ItemsEvent,
@@ -23,6 +25,7 @@ fn declare_items(event: &mut ItemsEvent<'_>) {
     forage::items(event);
     hearth::items(event);
     tinder::items(event);
+    paleo::items(event);
 }
 
 #[derive(Default)]
@@ -55,6 +58,53 @@ impl Hooks for Mod {
         trees::growth::tints(event);
     }
 
+    fn register_entity_renderers(
+        &self,
+        _: &RegistrationContext,
+        e: &mut mod_api::RegisterEntityRenderersEvent,
+    ) {
+        wildlife::renderers(e);
+    }
+    fn finalize_spawn(&self, _: &dyn mod_api::Host, e: &mut mod_api::FinalizeSpawnEvent) -> Flow {
+        wildlife::finalize(e);
+        Flow::Continue
+    }
+    fn entity_join_level(
+        &self,
+        h: &mut dyn ServerHost,
+        e: &mut mod_api::EntityJoinLevelEvent,
+    ) -> Flow {
+        wildlife::restore_health_cap(h, e);
+        Flow::Continue
+    }
+    fn mob_spawn_placement_check(
+        &self,
+        h: &dyn mod_api::Host,
+        e: &mut mod_api::MobSpawnPlacementCheckEvent,
+    ) {
+        wildlife::placement(h, e);
+    }
+    fn mob_spawn_position_check(
+        &self,
+        h: &dyn mod_api::Host,
+        e: &mut mod_api::MobSpawnPositionCheckEvent,
+    ) {
+        wildlife::position(h, e);
+    }
+    fn entity_interact(
+        &self,
+        side: HostSide,
+        e: &mut mod_api::EntityInteractEvent,
+    ) -> Option<mod_api::InteractionResult> {
+        wildlife::hunt::carcass::interact(side, e)
+            .or_else(|| wildlife::animal(e.kind).map(|_| mod_api::InteractionResult::Fail))
+    }
+    fn menu_clicked(&self, h: &mut dyn ServerHost, e: &mut mod_api::MenuClickedEvent) {
+        wildlife::hunt::carcass::clicked(h, e);
+    }
+    fn menu_closed(&self, _: &mut dyn ServerHost, e: &mut mod_api::MenuClosedEvent) {
+        wildlife::hunt::carcass::close(e);
+    }
     fn register_entity_layers(
         &self,
         _: &RegistrationContext,
@@ -185,9 +235,12 @@ impl Hooks for Mod {
         hearth::strike::reset();
         hearth::bow::reset();
         knapping::reset_sessions();
+        wildlife::hunt::carcass::reset();
     }
 
     fn blocks(&self, _context: &RegistrationContext, event: &mut BlocksEvent<'_>) {
+        paleo::blocks(event);
+        paleo::lighting::blocks(event);
         forage::blocks(event);
         hearth::blocks(event);
         tinder::blocks(event);
@@ -212,6 +265,8 @@ impl Hooks for Mod {
         hearth::register(r);
         tinder::register(r);
         journal::register(r);
+        wildlife::register(r);
+        paleo::register(r);
     }
 
     fn right_click_block(
@@ -220,8 +275,13 @@ impl Hooks for Mod {
         event: &mut RightClickBlockEvent<'_>,
     ) -> Flow {
         forage::prevent_planting(event);
+        if let Some(flow) = paleo::basket_click(host.reborrow(), event) {
+            return flow;
+        }
         if let HostSide::Server(server) = host.reborrow()
-            && (forage::click(server, event).is_some()
+            && (paleo::lighting::click(server, event).is_some()
+                || paleo::click(server, event).is_some()
+                || forage::click(server, event).is_some()
                 || tinder::click(server, event).is_some()
                 || hearth::bow::click(server, event).is_some()
                 || hearth::click(server, event).is_some())
@@ -436,6 +496,7 @@ impl Hooks for Mod {
         }
         hearth::bundling::tooltip(event);
         hearth::ember::tooltip(host, event);
+        paleo::tooltip(host, event);
         if journal::tooltip_known(&id) {
             event.lines.push((
                 mod_api::Text::translate("journal.civilization.hint", vec![]),
@@ -490,6 +551,12 @@ impl Hooks for Mod {
                 journal::practice(h, p, "unpack");
             } else {
                 journal::result(h, p, &id, Some("craft"));
+                if id == paleo::lighting::TORCH && paleo::lighting::treated(e.stack) {
+                    journal::practice(h, p, "coat");
+                }
+                if paleo::haft::bonded(e.stack) {
+                    journal::practice(h, p, &format!("bond/{id}"));
+                }
             }
         }
     }
@@ -523,8 +590,21 @@ impl Hooks for Mod {
         }
     }
 
+    fn player_tick_post(&self, side: HostSide, e: &mut mod_api::PlayerTickPostEvent) {
+        if let HostSide::Server(h) = side {
+            paleo::tick_player(h, e.player);
+            paleo::lighting::tick_player(h, e.player);
+        }
+    }
+    fn can_continue_sleeping(
+        &self,
+        h: &mut dyn ServerHost,
+        e: &mut mod_api::CanContinueSleepingEvent,
+    ) -> Option<bool> {
+        paleo::sleep(h, e)
+    }
     fn living_drops(&self, h: &mut dyn ServerHost, e: &mut mod_api::LivingDropsEvent) -> Flow {
-        forage::hunt(h, e);
+        wildlife::hunt::drops(h, e);
         Flow::Continue
     }
     fn living_entity_use_item_finish(
@@ -537,6 +617,11 @@ impl Hooks for Mod {
         }
     }
     fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
+        // The player already received the packed basket. Keep normal loot
+        // for destruction by the world, where no player packing ran.
+        if event.breaker.is_some() && level.state_block(event.state) == Some(paleo::BASKET) {
+            return Flow::Cancel;
+        }
         tools::on_block_drops(level, event);
         forage::drops(level, event);
         trees::hold_drops(level, event);

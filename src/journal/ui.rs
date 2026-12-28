@@ -75,7 +75,7 @@ struct Journal {
     page: usize,
     uses: bool,
     method: usize,
-    alternatives: [usize; 3],
+    alternatives: [usize; 4],
     history: Vec<(Location, Option<usize>, bool, usize)>,
     hits: Vec<(Rect, Action)>,
     language: Option<String>,
@@ -238,7 +238,7 @@ impl Journal {
     fn match_input(&mut self) {
         self.pending = None;
         self.error = None;
-        self.alternatives = [0; 3];
+        self.alternatives = [0; 4];
         if let Some(i) = self.selected
             && let Some(m) = self.choices().get(self.method)
         {

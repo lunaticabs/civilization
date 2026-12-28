@@ -13,7 +13,7 @@ use mod_api::{
 pub const PLANT_FIBER_ID: &str = "civilization:plant_fiber";
 pub const FIBER_CORD_ID: &str = "civilization:fiber_cord";
 
-const DISABLED_WOODEN_TOOL_RECIPES: &[&str] = &[
+pub(crate) const DISABLED_WOODEN_TOOL_RECIPES: &[&str] = &[
     "wooden_pickaxe",
     "wooden_axe",
     "wooden_shovel",
@@ -71,12 +71,23 @@ struct ToolSpec {
     id: &'static str,
     template: &'static str,
     max_damage: i32,
+    /// Main-hand bonus before the shared Paleolithic damage multiplier.
     attack_damage: f64,
     attack_speed: f64,
     /// Optional `#minecraft:mineable/axe` mining speed.
     axe_speed: Option<f64>,
     /// Optional cutting speed on leaves/grass/cobweb.
     cutting_speed: Option<f64>,
+}
+
+pub(crate) fn weapon_damage(damage: f64) -> f64 {
+    damage * 4.0 / 5.0
+}
+
+fn melee_bonus(spec: &ToolSpec) -> f64 {
+    // Scale the whole hit, including the player's base point. An unsharpened
+    // digging stick still deals bare-hand damage.
+    (weapon_damage(1.0 + spec.attack_damage) - 1.0).max(0.0)
 }
 
 pub(crate) fn tool_durability(id: &str) -> u32 {
@@ -284,7 +295,7 @@ fn build_attr_modifiers(spec: &ToolSpec) -> Tag {
         Tag::compound([
             ("type", Tag::String("minecraft:attack_damage".into())),
             ("id", Tag::String("minecraft:base_attack_damage".into())),
-            ("amount", tag_f64(spec.attack_damage)),
+            ("amount", tag_f64(melee_bonus(spec))),
             ("operation", Tag::String("add_value".into())),
             ("slot", Tag::String("mainhand".into())),
         ]),
@@ -296,6 +307,31 @@ fn build_attr_modifiers(spec: &ToolSpec) -> Tag {
             ("slot", Tag::String("mainhand".into())),
         ]),
     ])
+}
+
+#[test]
+fn melee_balances_the_displayed_hit_including_base_damage() {
+    let damage = |id: &str| {
+        let spec = TOOL_SPECS.iter().find(|s| s.id == id).unwrap();
+        1.0 + melee_bonus(spec)
+    };
+    assert_eq!(damage(crate::forage::STICK), 1.0);
+    assert_eq!(damage(crate::forage::HARD), 2.4);
+    for (name, expected) in [
+        ("limestone_flake", 1.2),
+        ("flint_flake", 1.6),
+        ("basalt_flake", 1.6),
+        ("obsidian_flake", 2.0),
+        ("flint_knife", 2.8),
+        ("obsidian_knife", 3.6),
+        ("flint_crude_axe", 3.6),
+        ("basalt_crude_axe", 3.6),
+        ("obsidian_crude_axe", 4.0),
+        ("flint_spear", 4.0),
+        ("obsidian_spear", 4.8),
+    ] {
+        assert_eq!(damage(&format!("civilization:{name}")), expected, "{name}");
+    }
 }
 
 pub fn declare_items(event: &mut ItemsEvent<'_>) {
@@ -365,21 +401,24 @@ pub fn on_prepare_item_craft(
 ) -> Option<ItemStack> {
     let bare = event.name.strip_prefix("minecraft:").unwrap_or(event.name);
     let cooking_station = matches!(bare, "campfire" | "soul_campfire" | "furnace" | "smoker");
-    if !cooking_station && !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
+    let torch = matches!(bare, "torch" | "soul_torch");
+    if !torch && !cooking_station && !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
         return None;
     }
 
-    if let Some(player) = host.player(event.player) {
-        if !crate::knapping::is_player_knapping(player.uuid()) {
-            let _ = player.action_bar(
-                host,
-                tr(if cooking_station {
-                    "action.civilization.craft_hearth"
-                } else {
-                    "action.civilization.wooden_tools"
-                }),
-            );
-        }
+    if let Some(player) = host.player(event.player)
+        && !crate::knapping::is_player_knapping(player.uuid())
+    {
+        let _ = player.action_bar(
+            host,
+            tr(if torch {
+                "action.civilization.craft_torch"
+            } else if cooking_station {
+                "action.civilization.craft_hearth"
+            } else {
+                "action.civilization.wooden_tools"
+            }),
+        );
     }
     let keys = TOOL_KEYS.get()?;
     Some(ItemStack::of(keys.air))
@@ -512,10 +551,6 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
             } else {
                 return;
             };
-            // Sticks have a stack limit of one.
-            for _ in 0..count {
-                add_drop(event, keys.stick, 1);
-            }
             add_drop(event, keys.wood, count);
         }
         return;

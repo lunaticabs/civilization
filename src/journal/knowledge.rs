@@ -20,6 +20,9 @@ pub(super) enum Skill {
     Fire,
     Keep,
     Cook,
+    Hunt,
+    Bind,
+    Gear,
 }
 impl Skill {
     pub fn title(self) -> &'static str {
@@ -30,6 +33,9 @@ impl Skill {
             Self::Fire => "skill.fire",
             Self::Keep => "skill.keep",
             Self::Cook => "skill.cook",
+            Self::Hunt => "skill.hunt",
+            Self::Bind => "skill.bind",
+            Self::Gear => "skill.gear",
         }
     }
 }
@@ -118,8 +124,13 @@ impl Book {
         match m.action {
             "spark" => self.spark(),
             "drill" | "strip" | "cool" | "eat" | "unpack" => self.practice.contains(m.action),
-            "ash" | "plate" | "spit" | "split" => {
+            "hunt" => self.practice.contains("hunt"),
+            "butcher" => self.practice.contains("butcher") && self.has(product),
+            "bond" | "scrape" | "process" | "ash" | "plate" | "spit" | "split" => {
                 self.practice.contains(&format!("{}/{product}", m.action))
+            }
+            "craft" if product == crate::paleo::lighting::TORCH && m.inputs[0].has(product) => {
+                self.practice.contains("coat")
             }
             "craft" if product == BOW => self.practice.contains(&format!("craft/{BOW}")),
             "grass" | "dig" => false, // Gathering an item alone doesn't prove how it was obtained.
@@ -227,7 +238,23 @@ impl Book {
                     hearth && (ready || self.any(crate::forage::MEATS)),
                 ),
                 "cut" => ("slice", None, has(raw)),
+                "hunt" => ("hunt", Some(Hunt), ready),
+                "butcher" => ("butcher", Some(Hunt), has(raw)),
+                "bond" => (
+                    "bond",
+                    Some(Bind),
+                    has(raw) && self.any(&crate::paleo::haft::GLUES),
+                ),
+                "scrape" => ("scrape", Some(Bind), ready),
+                "process" if name == "burning_stick" => ("brand", Some(Hunt), heat && has(raw)),
+                "process" => ("process", Some(Bind), heat && ready),
                 "craft" => match name {
+                    "bundle_torch" if raw == product => ("coat", Some(Keep), ready),
+                    "bundle_torch" => ("torch", Some(Keep), ready),
+                    "grease_lamp" => ("lamp", Some(Keep), ready),
+                    "straw_mat" => ("sleep", Some(Gear), ready || (has(CORD) && has(FIBER))),
+                    "shelter" => ("shelter", Some(Gear), has(CORD) && has(WOOD)),
+                    "waterproof_glue" => ("seal", Some(Bind), has("civilization:animal_fat")),
                     "fiber_cord" => ("cord", Some(Cord), has(FIBER)),
                     "hearth" => ("hearth", None, has(WOOD)),
                     "griddle" => ("griddle", None, hearth && has(raw)),
@@ -249,7 +276,17 @@ impl Book {
                     {
                         ("haft", Some(Haft), has(raw))
                     }
-                    _ => continue,
+                    "snare" => ("snare", if done { Some(Hunt) } else { None }, ready),
+                    "bone_harpoon" | "atlatl" | "wooden_hook" | "bone_hook" => {
+                        ("tackle", Some(Hunt), ready)
+                    }
+                    _ if crate::paleo::MATERIALS
+                        .split_whitespace()
+                        .any(|id| id == name) =>
+                    {
+                        ("join", Some(Bind), ready)
+                    }
+                    _ => ("kit", Some(Gear), ready),
                 },
                 // A bare hearth gets one complete way forward. The second route
                 // needs its own evidence, even after the first has been learned.
@@ -272,7 +309,12 @@ impl Book {
                 if !done
                     && !m.cooking()
                     && !matches!(topic, "haft" | "edge" | "knap")
-                    && out.iter().any(|g| !g.done && g.topic == topic)
+                    && out.iter().any(|g| {
+                        !g.done
+                            && g.topic == topic
+                            && (!matches!(topic, "kit" | "join" | "tackle" | "process" | "bond")
+                                || g.recipe().is_some_and(|other| other.inputs[0].has(raw)))
+                    })
                 {
                     continue;
                 }

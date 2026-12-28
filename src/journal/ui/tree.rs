@@ -1,9 +1,9 @@
-//! Two connected groups of skills. Pack only justified nodes, never reserve
+//! Connected groups of skills. Pack only justified nodes, never reserve
 //! a space or draw a dangling edge for a future discovery.
 use super::*;
 use Skill::*;
 
-const GROUPS: [[Skill; 3]; 2] = [[Stone, Cord, Haft], [Fire, Keep, Cook]];
+const GROUPS: [[Skill; 3]; 3] = [[Stone, Cord, Haft], [Fire, Keep, Cook], [Hunt, Bind, Gear]];
 
 fn learned(guides: &[Guide], skill: Skill) -> bool {
     guides.iter().any(|g| g.skill == Some(skill) && g.done)
@@ -56,13 +56,14 @@ impl Journal {
     pub(super) fn draw_tree(&self, h: &dyn ClientHost, p: &mut Page, x: f32, y: f32, w: f32) {
         let t = |k: &str| tr(h, k);
         let nodes = self.nodes();
-        let both = GROUPS
+        let groups: Vec<_> = GROUPS
             .iter()
-            .all(|group| group.iter().any(|s| nodes.contains(s)));
+            .filter(|group| group.iter().any(|s| nodes.contains(s)))
+            .collect();
         let gap = 16.;
         let cw = ((w - 24. - 2. * gap) / 3.).floor();
         let mut points = vec![];
-        for (row, group) in GROUPS.iter().enumerate() {
+        for (row, group) in groups.iter().enumerate() {
             let shown: Vec<_> = group
                 .iter()
                 .copied()
@@ -70,7 +71,11 @@ impl Journal {
                 .collect();
             let start = x + ((w + gap - (cw + gap) * shown.len() as f32) / 2.).floor();
             for (n, node) in shown.into_iter().enumerate() {
-                let top = if both { 40. + row as f32 * 49. } else { 64. };
+                let top = match groups.len() {
+                    3 => 24. + row as f32 * 39.,
+                    2 => 40. + row as f32 * 49.,
+                    _ => 64.,
+                };
                 points.push((node, [start + n as f32 * (cw + gap), y + top, cw, 37.]));
             }
         }
@@ -81,6 +86,8 @@ impl Journal {
             (Stone, Haft),
             (Fire, Keep),
             (Fire, Cook),
+            (Hunt, Bind),
+            (Bind, Gear),
         ] {
             if !learned(&self.guides, a) {
                 continue;
@@ -88,6 +95,9 @@ impl Journal {
             if let (Some(from), Some(to)) = (rect(a), rect(b)) {
                 let solid = learned(&self.guides, b);
                 let wide = to[0] - from[0] > cw + gap + 1.;
+                if wide && groups.len() == 3 {
+                    continue;
+                }
                 if wide {
                     let top = if a == Fire {
                         from[1] + 44.

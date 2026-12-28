@@ -1,6 +1,7 @@
 //! An index over gameplay rules. No hidden recipes are injected into the world.
 use crate::{forage, hearth, knapping, rubble::HAMMERSTONES, tinder, tools};
 
+use crate::paleo::{self, haft, lighting};
 use std::sync::OnceLock;
 
 pub const CHAPTERS: &[(&str, &str)] = &[
@@ -28,6 +29,9 @@ pub const CHAPTERS: &[(&str, &str)] = &[
         "meat",
         "porkchop cooked_porkchop beef cooked_beef mutton cooked_mutton chicken cooked_chicken rabbit cooked_rabbit cod cooked_cod salmon cooked_salmon",
     ),
+    ("remains", paleo::MATERIALS),
+    ("hunting", paleo::HUNTING),
+    ("camp", paleo::CAMP),
 ];
 pub struct Entry {
     pub id: String,
@@ -102,7 +106,10 @@ impl Method {
         self.cooking() || self.action == "harden"
     }
     pub fn crafting(&self) -> bool {
-        matches!(self.action, "craft" | "crush" | "cut" | "pack" | "unpack")
+        matches!(
+            self.action,
+            "craft" | "bond" | "crush" | "cut" | "pack" | "unpack"
+        )
     }
 
     // (input group, count in this cell). Vanilla shapeless ingredients
@@ -194,13 +201,104 @@ fn build() -> Vec<Method> {
         "harden",
         0,
     );
+    for (head, result) in haft::HEADS {
+        let bare = || vec![one(head), choice(&haft::HANDLES), choice(&haft::BINDINGS)];
+        add(bare(), vec![one(result)], "craft", 0);
+        let mut bonded = bare();
+        bonded.push(choice(&haft::GLUES));
+        add(bonded, vec![one(result)], "bond", 0);
+    }
+    for (item, sneak) in [
+        ("minecraft:stick", false),
+        ("minecraft:stick", true),
+        ("civilization:raw_hide", false),
+        ("civilization:bone", false),
+        ("civilization:birch_bark", false),
+    ] {
+        let ingredient = if item == "civilization:raw_hide" {
+            choice(&[item, "civilization:rawhide_strip"])
+        } else {
+            one(item)
+        };
+        add(
+            vec![ingredient, hearth()],
+            vec![one(paleo::heat(item, sneak).unwrap())],
+            "process",
+            0,
+        );
+    }
+    add(
+        vec![choice(tools::KNIFE_IDS)],
+        vec![one("civilization:resin")],
+        "scrape",
+        0,
+    );
+    let game = || one("civilization:carcass");
+    add(
+        vec![choice(&crate::wildlife::hunt::SPEARS)],
+        vec![game()],
+        "hunt",
+        0,
+    );
+    for material in [
+        "raw_hide",
+        "sinew",
+        "bone",
+        "animal_fat",
+        "antler",
+        "thick_fur",
+        "fang",
+        "claw",
+    ] {
+        add(
+            vec![game(), choice(tools::KNIFE_IDS)],
+            vec![one(&format!("civilization:{material}"))],
+            "butcher",
+            0,
+        );
+    }
+    // Each of the three slots can independently use a stick or firewood.
+    let wood = || choice(&lighting::WOOD);
+    add(
+        vec![wood(), wood(), wood(), one(tools::FIBER_CORD_ID)],
+        vec![one(lighting::TORCH)],
+        "craft",
+        0,
+    );
+    add(
+        vec![one(lighting::TORCH), choice(&lighting::COATINGS)],
+        vec![one(lighting::TORCH)],
+        "craft",
+        0,
+    );
+    add(
+        vec![
+            choice(&lighting::STONES),
+            choice(&HAMMERSTONES),
+            one("civilization:animal_fat"),
+            one("civilization:plant_fiber"),
+        ],
+        vec![one(lighting::LAMP)],
+        "craft",
+        0,
+    );
     for &(result, count, ingredients) in CRAFTING {
         let mut inputs: Vec<Slot> = vec![];
         let mut action = "craft";
         for &id in ingredients {
             if id == "#civilization:cutting_tools" {
                 inputs.push(cutters());
-                action = "cut"
+                if matches!(
+                    result,
+                    "minecraft:stick"
+                        | "civilization:digging_stick"
+                        | "civilization:roasting_spit"
+                        | "civilization:fungus_flesh"
+                ) {
+                    action = "cut";
+                }
+            } else if let Some((_, options)) = TAGS.iter().find(|(tag, _)| *tag == id) {
+                inputs.push(choice(options));
             } else if let Some(slot) = inputs.iter_mut().find(|s| s.has(id)) {
                 slot.count += 1
             } else {
@@ -279,17 +377,55 @@ fn build() -> Vec<Method> {
 // bundled shapeless recipe, including stack counts and the cutting tools tag.
 const CRAFTING: &[(&str, u32, &[&str])] = &[
     (
-        "minecraft:stick",
+        "civilization:antler_sleeve",
         1,
-        &["civilization:firewood", "#civilization:cutting_tools"],
+        &["civilization:antler", "#civilization:cutting_tools"],
     ),
     (
-        "civilization:basalt_crude_axe",
+        "civilization:atlatl",
+        1,
+        &["#civilization:hooks", "minecraft:stick"],
+    ),
+    (
+        "civilization:bark_poncho",
         1,
         &[
-            "civilization:basalt_axe_head",
+            "civilization:birch_bark",
+            "civilization:fiber_cord",
+            "civilization:tinder_nest",
+        ],
+    ),
+    (
+        "civilization:bone_harpoon",
+        1,
+        &[
+            "civilization:bone",
             "minecraft:stick",
             "civilization:fiber_cord",
+            "#civilization:cutting_tools",
+        ],
+    ),
+    (
+        "civilization:bone_hook",
+        1,
+        &[
+            "civilization:bone",
+            "civilization:sinew",
+            "#civilization:cutting_tools",
+        ],
+    ),
+    (
+        "civilization:bone_needle",
+        1,
+        &["civilization:bone", "#civilization:cutting_tools"],
+    ),
+    (
+        "civilization:bone_sleeve",
+        1,
+        &[
+            "civilization:bone",
+            "civilization:bone",
+            "#civilization:cutting_tools",
         ],
     ),
     (
@@ -322,36 +458,38 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
         &["civilization:firewood", "civilization:firewood"],
     ),
     (
-        "civilization:flint_crude_axe",
-        1,
-        &[
-            "civilization:flint_axe_head",
-            "minecraft:stick",
-            "civilization:fiber_cord",
-        ],
-    ),
-    (
-        "civilization:flint_knife",
-        1,
-        &[
-            "civilization:flint_blade",
-            "minecraft:stick",
-            "civilization:fiber_cord",
-        ],
-    ),
-    (
-        "civilization:flint_spear",
-        1,
-        &[
-            "civilization:flint_spearhead",
-            "minecraft:stick",
-            "civilization:fiber_cord",
-        ],
-    ),
-    (
         "civilization:fungus_flesh",
         1,
         &["civilization:tinder_fungus", "#civilization:cutting_tools"],
+    ),
+    (
+        "civilization:fur_coat",
+        1,
+        &[
+            "civilization:thick_fur",
+            "civilization:thick_fur",
+            "civilization:bone_needle",
+            "civilization:sinew",
+        ],
+    ),
+    (
+        "civilization:gathering_basket",
+        1,
+        &[
+            "civilization:fiber_cord",
+            "civilization:plant_fiber",
+            "civilization:plant_fiber",
+            "civilization:plant_fiber",
+        ],
+    ),
+    (
+        "civilization:grass_cloak",
+        1,
+        &[
+            "civilization:tinder_nest",
+            "civilization:fiber_cord",
+            "civilization:plant_fiber",
+        ],
     ),
     (
         "civilization:griddle",
@@ -373,31 +511,51 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
         ],
     ),
     (
-        "civilization:obsidian_crude_axe",
+        "civilization:hide_bracers",
         1,
         &[
-            "civilization:obsidian_axe_head",
-            "minecraft:stick",
-            "civilization:fiber_cord",
+            "civilization:rawhide_strip",
+            "civilization:bone_needle",
+            "civilization:sinew",
         ],
     ),
     (
-        "civilization:obsidian_knife",
+        "civilization:hide_leggings",
         1,
         &[
-            "civilization:obsidian_blade",
-            "minecraft:stick",
-            "civilization:fiber_cord",
+            "civilization:raw_hide",
+            "civilization:bone_needle",
+            "civilization:sinew",
         ],
     ),
     (
-        "civilization:obsidian_spear",
+        "civilization:hide_pouch",
         1,
         &[
-            "civilization:obsidian_spearhead",
-            "minecraft:stick",
-            "civilization:fiber_cord",
+            "civilization:tanned_hide",
+            "civilization:bone_needle",
+            "civilization:sinew",
         ],
+    ),
+    (
+        "civilization:hide_robe",
+        1,
+        &[
+            "civilization:raw_hide",
+            "civilization:raw_hide",
+            "civilization:bone_needle",
+            "civilization:sinew",
+        ],
+    ),
+    (
+        "civilization:rawhide_strip",
+        4,
+        &["civilization:raw_hide", "#civilization:knives"],
+    ),
+    (
+        "civilization:resin_glue",
+        1,
+        &["civilization:resin", "civilization:wood_ash"],
     ),
     (
         "civilization:roasting_spit",
@@ -409,6 +567,54 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
         ],
     ),
     (
+        "civilization:shelter",
+        1,
+        &[
+            "civilization:firewood",
+            "civilization:firewood",
+            "civilization:fiber_cord",
+            "#civilization:thatch",
+        ],
+    ),
+    (
+        "civilization:sleeved_handle",
+        1,
+        &["civilization:hardened_handle", "#civilization:sleeves"],
+    ),
+    (
+        "civilization:snare",
+        1,
+        &["minecraft:stick", "civilization:fiber_cord"],
+    ),
+    (
+        "civilization:spear_bag",
+        1,
+        &[
+            "civilization:tanned_hide",
+            "civilization:rawhide_strip",
+            "civilization:bone_needle",
+            "civilization:sinew",
+        ],
+    ),
+    (
+        "civilization:straw_mat",
+        1,
+        &[
+            "civilization:tinder_nest",
+            "civilization:tinder_nest",
+            "civilization:fiber_cord",
+        ],
+    ),
+    (
+        "civilization:tanned_hide",
+        1,
+        &[
+            "civilization:raw_hide",
+            "civilization:animal_fat",
+            "#civilization:knives",
+        ],
+    ),
+    (
         "civilization:tinder_nest",
         1,
         &[
@@ -417,8 +623,47 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
             "civilization:plant_fiber",
         ],
     ),
+    (
+        "civilization:waterproof_glue",
+        1,
+        &["#civilization:animal_glues", "civilization:animal_fat"],
+    ),
+    (
+        "minecraft:stick",
+        1,
+        &["civilization:firewood", "#civilization:cutting_tools"],
+    ),
+    (
+        "civilization:wooden_hook",
+        1,
+        &[
+            "civilization:hardened_handle",
+            "#civilization:cutting_tools",
+        ],
+    ),
 ];
-
+const TAGS: &[(&str, &[&str])] = &[
+    (
+        "#civilization:knives",
+        &["civilization:flint_knife", "civilization:obsidian_knife"],
+    ),
+    (
+        "#civilization:animal_glues",
+        &["civilization:bone_glue", "civilization:hide_glue"],
+    ),
+    (
+        "#civilization:sleeves",
+        &["civilization:antler_sleeve", "civilization:bone_sleeve"],
+    ),
+    (
+        "#civilization:hooks",
+        &["civilization:bone_hook", "civilization:wooden_hook"],
+    ),
+    (
+        "#civilization:thatch",
+        &["civilization:tinder_nest", "civilization:raw_hide"],
+    ),
+];
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,7 +734,10 @@ mod tests {
             for m in methods() {
                 check(m.action);
                 check(&format!("do.{}", m.action));
-                assert!(m.inputs.len() <= 3 && m.outputs.len() <= 2);
+                assert!(m.inputs.len() <= 4 && m.outputs.len() <= 2);
+                if m.crafting() {
+                    let _ = m.grid();
+                }
                 for g in m.inputs.iter().chain(&m.outputs) {
                     assert!(g.count >= 1 && !g.ids.is_empty());
                     for id in &g.ids {
@@ -499,6 +747,60 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn hunting_and_equipment_have_a_route_without_birch() {
+        // Seed the test with the existing stone and fire chapters, no local
+        // trees, bitumen, harvested wildlife, or finished equipment.
+        let mut available: BTreeSet<_> = entries()
+            .iter()
+            .filter(|e| e.chapter < 3 && e.name != "birch_bark")
+            .map(|e| e.id.as_str())
+            .collect();
+        loop {
+            let count = available.len();
+            for method in methods() {
+                if matches!(method.action, "strip" | "scrape") {
+                    continue;
+                }
+                if method
+                    .inputs
+                    .iter()
+                    .all(|slot| slot.ids.iter().any(|id| available.contains(id.as_str())))
+                {
+                    for slot in &method.outputs {
+                        available.extend(slot.ids.iter().map(String::as_str));
+                    }
+                }
+            }
+            if available.len() == count {
+                break;
+            }
+        }
+        for e in entries().iter().filter(|e| e.chapter >= 6) {
+            match e.name {
+                "bark_poncho" | "bitumen" | "birch_tar" | "resin" | "resin_glue" => {
+                    assert!(!available.contains(e.id.as_str()))
+                }
+                _ => assert!(available.contains(e.id.as_str()), "no route to {}", e.id),
+            }
+        }
+        for (head, tool) in haft::HEADS {
+            for (action, n) in [("craft", 3), ("bond", 4)] {
+                let m = methods()
+                    .iter()
+                    .find(|m| m.action == action && m.related(tool, false))
+                    .unwrap();
+                assert_eq!(m.grid().into_iter().flatten().count(), n);
+                assert!(m.inputs[0].has(head));
+                assert_eq!(m.inputs[1].ids, haft::HANDLES);
+                assert_eq!(m.inputs[2].ids, haft::BINDINGS);
+                if n == 4 {
+                    assert_eq!(m.inputs[3].ids, haft::GLUES);
+                }
+            }
+        }
+    }
+
     #[test]
     fn index_matches_packaged_recipes() {
         let mut found = 0;
@@ -527,6 +829,20 @@ mod tests {
             found += 1;
         }
         assert_eq!(found, CRAFTING.len());
+        for (tag, options) in TAGS {
+            let name = tag.strip_prefix("#civilization:").unwrap();
+            assert_eq!(
+                read(format!("data/civilization/tags/item/{name}.json"))["values"],
+                json!(options)
+            );
+        }
+        for (_, result) in haft::HEADS {
+            let name = result.strip_prefix("civilization:").unwrap();
+            assert_eq!(
+                read(format!("data/civilization/recipe/{name}.json"))["type"],
+                result
+            );
+        }
         assert_eq!(
             read("data/civilization/tags/item/cutting_tools.json")["values"],
             json!([tools::FLAKE_IDS, tools::KNIFE_IDS].concat())

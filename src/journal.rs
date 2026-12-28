@@ -83,6 +83,9 @@ pub fn observe(h: &mut dyn ServerHost, p: PlayerRef, stacks: &[Option<ItemStack>
         update(h, p, ids, 1, None, false)
     }
 }
+pub fn observe_carcass(h: &mut dyn ServerHost, p: PlayerRef) {
+    update(h, p, ["civilization:carcass".to_owned()], 1, None, false)
+}
 pub fn master(h: &mut dyn ServerHost, p: PlayerRef, id: &str) {
     result(h, p, id, None)
 }
@@ -191,6 +194,13 @@ mod tests {
                 .iter()
                 .any(|(path, _)| path == "recipe/minecraft:furnace")
         );
+        for name in ["torch", "soul_torch"] {
+            assert!(
+                files
+                    .iter()
+                    .any(|(path, _)| path == &format!("recipe/minecraft:{name}"))
+            );
+        }
         assert!(
             !files
                 .iter()

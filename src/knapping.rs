@@ -365,6 +365,7 @@ fn build_output_stack(
     ];
     let _ = stack.set_display(host, Some(&title), &lore);
 
+    crate::paleo::haft::mark(&mut stack, quality.durability_multiplier());
     if target == Target::Flake {
         let adjusted = ((base_flake_durability(mat) as f32) * quality.durability_multiplier())
             .round()

@@ -10,7 +10,7 @@
 | `make native` | 构建并核对 26.4.1 开发实例，不进入游戏 |
 | `make check` | 检查 API、资源引用及打包规则 |
 | `make test` | 运行 Rust 测试，核对手记、物品和配方 |
-| `make smoke` | 在三个临时游戏世界中验证个人发现、两档线索、科技树、合成、搜索、推演与存档 |
+| `make smoke` | 在四个临时世界中验证手记、合成、狩猎、储物、营地照明、过夜与存档 |
 | `make verify` | 完成检查、单元测试、打包和游戏测试 |
 | `make build` | 输出 `target/horizon-mod/civilization.hmod` |
 | `make release` | 在本地准备单模组的发行文件和 Horizon 上架材料，并在临时实例试装 |
@@ -94,8 +94,10 @@ horizon-launcher play --instance civilization-2641 --version nightly-2026-12-25-
 
 - `make test` 仅为测试进程打开 SDK 的 `testing` 特性。添加物品时同步补充 `src/journal/catalog.rs` 的章节索引和两份语言文件。调整普通配方时对照 `CRAFTING`，打制次数与烹饪时间由玩法代码直接提供。
 - 玩家可见的文字放在 `assets/civilization/lang/{zh_cn,en_us}.json`。服务端用 `Text::translate` 传递翻译键与参数，客户端按当前语言显示。两份文件的显示条目及占位符应一致。拼音仅供中文搜索使用。
-- `make smoke` 需要图形会话，会先后打开三个窗口。测试期间让窗口保持可见，避免手动操作。每次启动都使用独立的临时游戏目录和控制套接字，日志和截图保存在 `target/dev/smoke/`。
-- 第一组 `notes` 关闭调试入口，从空手记开始，查找未知条目，使用已知锤石推演打制，从线索搓绳，再从科技树进入装柄做法并合成石刀。最后检查火塘推演的食材范围，读取存档，确认只有搓绳和装柄两次实际操作写入做法记录。后两组 `run`、`survival` 分别经开发和启动器入口打开调试图鉴，覆盖全量查阅、合成与重载。
+- `make smoke` 需要图形会话，按顺序启动四次游戏。测试期间让窗口保持可见，避免手动操作。每次启动都使用独立的临时游戏目录和控制套接字，日志和截图保存在 `target/dev/smoke/`。
+- `notes` 关闭调试入口，从空手记开始，查找未知条目，使用已知锤石推演打制，从线索搓绳，再从科技树进入装柄做法并合成石刀。最后检查火塘推演的食材范围，读取存档，确认只有搓绳和装柄两次实际操作写入做法记录。
+- `paleo` 在生存模式下验证投矛、持刀分割和战利品只能取出，检查编织篮打掉再放下后物品是否留在原格。还会测试防水胶、行走时的火把照明、油脂灯续燃、雨中过夜和野兽避火。单独运行方法见[狩猎与营地](hunting.md)。
+- `run`、`survival` 分别经开发和启动器入口打开调试图鉴，覆盖全量查阅、合成与重载。
 - `notes-discovered-cord.png` 和 `notes-discovered-haft.png` 记录首次搓绳和装柄时的节点提示。客户端同步手记时对照前后两次的已掌握节点，仅对新增节点显示通知并播放本地提示音。登录同步、同一节点的其他做法和重复操作由 `progression_tests.rs` 覆盖。
 - 中文条目的无声调拼音写在 `zh_cn.json` 的 `journal.civilization.pinyin.*`。搜索框用 Horizon 的 `screen_preedit_pre` 暂存组词，用 `screen_char_typed_pre` 接收上屏字符。控制接口的 `type` 只能覆盖上屏。手测系统输入法时，在完整图鉴中点击搜索框，输入拼音后取消一次，核对原查询不变，再选词上屏并检查结果。
 - `run` 组先用英语搜索 `Roasting Spit` 并合成木烤签，再在同一世界切换为简体中文，搜索 `chaihuokun` 验证柴火捆配方。其余两组全程使用简体中文。

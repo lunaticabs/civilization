@@ -414,7 +414,7 @@ def run(profile):
 
         with log.open("w") as stream:
             proc = subprocess.Popen(
-                ["make", "run" if profile == "notes" else profile, f"GAME_DIR={game}", "WORLD=Smoke", f"GAME_ARGS={flags}"],
+                ["make", "run" if profile in ("notes", "paleo") else profile, f"GAME_DIR={game}", "WORLD=Smoke", f"GAME_ARGS={flags}"],
                 env={**os.environ, "CIVILIZATION_JOURNAL_DEBUG": "0" if profile == "notes" else "1"},
                 stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
 
@@ -427,6 +427,9 @@ def run(profile):
             wait_for(f"client startup failed, see {log}", started, 180)
             if profile == "notes":
                 discoveries(ctl)
+            elif profile == "paleo":
+                import paleo_smoke
+                paleo_smoke.exercise(ctl, wait_for)
             else:
                 exercise(ctl, profile)
         finally:
@@ -443,11 +446,12 @@ def run(profile):
             raise RuntimeError(f"client exited {proc.returncode}, see {log}")
         if "Journal scene:" in log.read_text():
             raise AssertionError(f"Horizon refused a journal scene, see {log}")
-        check_journal(game, profile)
+        if profile != "paleo":
+            check_journal(game, profile)
 
 
 if __name__ == "__main__":
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    for mode in sys.argv[2:] or ("notes", "run", "survival"):
+    for mode in sys.argv[2:] or ("notes", "paleo", "run", "survival"):
         run(mode)
     print(f"Game checks passed. Screenshots and logs: {OUTPUT}")

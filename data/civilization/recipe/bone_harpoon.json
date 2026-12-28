@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "equipment",
+  "ingredients": [
+    "civilization:bone",
+    "minecraft:stick",
+    "civilization:fiber_cord",
+    "#civilization:cutting_tools"
+  ],
+  "result": {
+    "id": "civilization:bone_harpoon",
+    "count": 1
+  }
+}

@@ -501,7 +501,7 @@ impl BlockEntityPart for Hearth {
             }
         }
         let rain = level
-            .and_then(|l| l.is_raining_at(h, [x, y + 1, z]))
+            .and_then(|l| crate::paleo::raining(h, l, [x, y + 1, z]))
             .unwrap_or(false);
         let old_visual = f.kitchen.visual();
         let finished = f.tick(rain);
@@ -546,7 +546,7 @@ impl BlockEntityPart for Hearth {
 
 fn climate(h: &dyn ServerHost, l: LevelRef, [x, y, z]: [i32; 3]) -> (&'static str, i32) {
     let above = [x, y + 1, z];
-    if l.is_raining_at(h, above) == Some(true) {
+    if crate::paleo::raining(h, l, above) == Some(true) {
         return ("action.civilization.climate.rain", 0);
     }
     let biome = l.biome_at(h, above).unwrap_or_default();
@@ -560,7 +560,7 @@ fn climate(h: &dyn ServerHost, l: LevelRef, [x, y, z]: [i32; 3]) -> (&'static st
     {
         return ("action.civilization.climate.damp", 1);
     }
-    if l.can_see_sky(h, above) == Some(false) {
+    if l.can_see_sky(h, above) == Some(false) || crate::paleo::covered(h, l, above) {
         return ("action.civilization.climate.cover", 4);
     }
     if ["desert", "badlands", "savanna"]
@@ -745,6 +745,21 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
                 output = Some((k.cone, 1));
             }
             action.message
+        } else if f.fuel > 0
+            && !f.banked
+            && let Some(product) = crate::paleo::heat(id, sneak)
+        {
+            if product == "civilization:burning_stick" && ember::wet(h, p, l) {
+                tr("action.civilization.hearth.wet")
+            } else {
+                consume = 1;
+                pickup = Some(crate::paleo::heated(h, l, product)?);
+                cooked_by = Some("process");
+                Text::translate(
+                    "action.civilization.process",
+                    vec![crate::lang::item_name(product)],
+                )
+            }
         } else if f.fuel > 0 && !f.banked && id == crate::forage::STICK {
             consume = 1;
             pickup = Some(crate::forage::harden(e.click.stack?)?);
@@ -792,6 +807,18 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             remove = true;
             f.ash = 0;
             tr("action.civilization.hearth.ash")
+        } else if id == crate::paleo::lighting::TORCH && crate::paleo::flame(h, l, e.click.stack?) {
+            if speed == 0 {
+                tr(weather)
+            } else if f.light(HOT - EMBER_WARMUP) {
+                practice = Some("borrow");
+                Text::translate(
+                    "action.civilization.hearth.lit",
+                    vec![number(EMBER_WARMUP / 20)],
+                )
+            } else {
+                tr("action.civilization.hearth.need_wood")
+            }
         } else if let Some(end) = ember_end {
             if end <= l.game_time(h)? || ember::wet(h, p, l) {
                 consume = 1;
@@ -893,6 +920,9 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
                 let _ = h.set_block_property(pos, "rack", &f.kitchen.rack().to_string());
             }
             if before != f.stage() {
+                if before == "unlit" && f.stage() == "small" {
+                    pioneer(h, p, l);
+                }
                 let _ = h.set_block_property(pos, "stage", f.stage());
             }
             if consume > 0 || pickup.is_some() {
@@ -943,6 +973,17 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
     Some(())
 }
 
+fn pioneer(h: &mut dyn ServerHost, p: PlayerRef, l: LevelRef) {
+    if l.dimension().id(h).as_deref() == Some("minecraft:overworld")
+        && l.day_time(h).is_some_and(|t| (0..12000).contains(&t))
+    {
+        p.award_advancement(
+            h,
+            &Identifier::parse("civilization:fire_pioneer").unwrap(),
+            Some("early"),
+        );
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

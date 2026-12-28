@@ -283,6 +283,16 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
                 1.,
                 1.,
             );
+            if matches!(
+                id,
+                "minecraft:spruce_log" | "minecraft:jungle_log" | "minecraft:acacia_log"
+            ) {
+                let resin = "civilization:resin";
+                let sap = crate::paleo::stack(h, resin, 1)?;
+                crate::paleo::give(h, p, sap);
+                crate::journal::result(h, p, resin, Some("scrape"));
+                return Some(());
+            }
             if id != "minecraft:birch_log" {
                 return Some(());
             }

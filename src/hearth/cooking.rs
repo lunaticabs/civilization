@@ -196,7 +196,9 @@ impl Kitchen {
         !self.plate && self.spits == 0 && self.meals.iter().all(Option::is_none)
     }
     pub(super) fn save(&self, data: &mut Compound, visual: bool) {
-        if self.empty() {
+        // Clients merge update tags, so removing the last meal or tool must
+        // send an empty list and zeroes for the rack. Saves can omit them.
+        if !visual && self.empty() {
             return;
         }
         data.insert("spits".into(), Tag::Int(self.spits.into()));
@@ -788,6 +790,38 @@ mod tests {
         let mut client = Compound::default();
         f.kitchen.save(&mut client, true);
         assert_eq!(Kitchen::read(&client).visual(), f.kitchen.visual());
+    }
+    #[test]
+    fn client_clears_the_last_ash_meal_and_removed_tools() {
+        let mut client = ModBlockEntity::default();
+        let mut sync = |kitchen: &Kitchen| {
+            let mut tag = Compound::default();
+            kitchen.save(&mut tag, true);
+            client.merge_update_tag(&tag);
+            assert_eq!(Kitchen::read(&client.nbt), *kitchen);
+        };
+
+        let mut k = Kitchen::default();
+        let mut clam = meal(3);
+        clam.progress = clam.recipe.done;
+        k.meals[0] = Some(clam);
+        sync(&k);
+        k.meals[0] = None;
+        sync(&k);
+
+        k.spits = 1;
+        k.plate = true;
+        k.meals[4] = Some(meal(14));
+        k.meals[8] = Some(clam);
+        sync(&k);
+        k.meals[8] = None;
+        sync(&k);
+        k.plate = false;
+        sync(&k);
+        k.meals[4] = None;
+        sync(&k);
+        k.spits = 0;
+        sync(&k);
     }
     #[test]
     fn only_buried_food_can_finish_under_cover_or_residual_heat() {

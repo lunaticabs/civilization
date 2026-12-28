@@ -6,7 +6,7 @@
 
 Civilization is a native survival mod for **Horizon on Minecraft Java Edition 26.4.1**. Start with a piece of flint. Knap a sharp flake, cut grass for fiber and twist it into cord to bind a blade to a handle. Can you cook a meal over a fire you made yourself before nightfall?
 
-**0.1.0 is a test release.** It covers most of the Paleolithic era. Later eras are not yet playable.
+**The 0.2.0 development build adds hunting and camp gear.** Hold use to charge a stone spear and release to throw. Right-click fallen game with a stone knife to collect loot. Light a bundle torch at the hearth for travel, or set a grease lamp on level ground for longer-lasting light. The download above is the earlier 0.1.0 alpha.
 
 | Cooking over a hearth | The Field Journal's knapping demo |
 | --- | --- |
@@ -21,7 +21,7 @@ Wooden tool recipes are disabled. Look for loose stones first.
 3. **Open the Field Journal.** Press **J** in your survival inventory. Read a clue, reveal the full method or pause and rotate a 3D demonstration. The skill tree records what you learn by doing. Reading an entry alone gives no progress.
 4. **Light a hearth.** Craft a hearth from four pieces of firewood. Gather cattail fluff for tinder. Use a bow drill or strike flint against pyrite. Cook in the ashes, on wooden spits or on a stone griddle. When you see steam, collect your meal before it burns.
 
-In the development build, right-click a fallen branch with an empty hand to collect firewood. Place one piece of firewood and a stone flake or knife in separate crafting slots to make a stick. You can also snap a two-block young tree by hand for one stick. A knapped axe can cut a three-block small tree for two sticks and two pieces of firewood. Mature trees require a stronger axe. [See the same forest before and after generation changes](docs/trees.md).
+In the development build, right-click a fallen branch with an empty hand or snap a two-block young tree for one piece of firewood. Chop a three-block small tree with a knapped axe for two pieces. Mature trees require a stronger axe. To make a stick, place one piece of firewood and a stone flake or knife in separate crafting slots. [See the same forest before and after generation changes](docs/trees.md).
 
 ## Installation
 

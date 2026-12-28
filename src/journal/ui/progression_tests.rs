@@ -239,7 +239,7 @@ fn a_shared_hearth_supports_cooking_without_ignition_credit() {
     assert!(j.book.practice.len() == 1);
 }
 #[test]
-fn the_full_tree_groups_all_mastered_variants_into_six_skills() {
+fn the_full_tree_groups_all_mastered_variants_into_nine_skills() {
     use Skill::*;
     let ids = entries().iter().map(|e| e.id.as_str()).collect::<Vec<_>>();
     // Seeing everything must not confer a single skill.
@@ -250,24 +250,32 @@ fn the_full_tree_groups_all_mastered_variants_into_six_skills() {
         if m.action == "hits" || m.action == "craft" || m.cooking() {
             j.book.records.insert(product.clone(), 2);
         }
-        if m.cooking() {
+        if m.cooking() || matches!(m.action, "bond" | "process" | "scrape") {
             j.book.practice.insert(format!("{}/{product}", m.action));
         }
     }
     j.book.records.insert(PYRITE.into(), 2);
-    for technique in ["drill", "bank", "carry", "borrow"] {
+    for technique in [
+        "drill", "bank", "carry", "borrow", "hunt", "butcher", "coat",
+    ] {
         j.book.practice.insert(technique.to_owned());
     }
     j.show();
     j.apply(Action::Tab(Tab::Tree), false);
-    assert_eq!(j.nodes(), [Stone, Cord, Haft, Fire, Keep, Cook]);
+    assert_eq!(
+        j.nodes(),
+        [Stone, Cord, Haft, Fire, Keep, Cook, Hunt, Bind, Gear]
+    );
     for (skill, variants) in [
         (Stone, 11),
         (Cord, 1),
         (Haft, 7),
         (Fire, 2),
-        (Keep, 3),
+        (Keep, 6),
         (Cook, 27),
+        (Hunt, 15),
+        (Bind, 19),
+        (Gear, 12),
     ] {
         j.apply(Action::Node(skill), false);
         let routes = j.routes();
@@ -323,4 +331,74 @@ fn both_languages_cover_every_generated_question() {
         }
         assert!(topics.len() >= 36, "{topics:?}");
     }
+}
+
+#[test]
+fn sleep_shelter_and_sealing_have_separate_clues_before_crafting() {
+    let topics = [
+        ("sleep", "civilization:straw_mat"),
+        ("shelter", "civilization:shelter"),
+        ("seal", "civilization:waterproof_glue"),
+    ];
+    let mut seen = vec![
+        CORD,
+        "civilization:plant_fiber",
+        "civilization:firewood",
+        "civilization:animal_fat",
+    ];
+    let early = notes(&seen, &[], &[]);
+    seen.extend(["civilization:tinder_nest", "civilization:hide_glue"]);
+    let ready = notes(&seen, &[], &[]);
+    let crafted = notes(&seen, &topics.map(|(_, id)| id), &[]);
+    for (topic, id) in topics {
+        let find = |j: &Journal| j.guides.iter().copied().find(|g| g.topic == topic).unwrap();
+        let g = find(&early);
+        assert!(g.recipe().unwrap().outputs[0].has(id));
+        assert!(!g.ready && !g.done && !early.can_link(id));
+        assert!(find(&ready).ready && !find(&ready).done);
+        assert!(find(&crafted).done);
+    }
+}
+
+#[test]
+fn glue_and_butchery_need_firsthand_evidence() {
+    let spear = "civilization:flint_spear";
+    let parts = [
+        "civilization:flint_spearhead",
+        "civilization:hardened_handle",
+        "civilization:sinew",
+        "civilization:waterproof_glue",
+        "civilization:carcass",
+        FLAKE,
+    ];
+    let mut j = notes(&parts, &[spear], &[]);
+    j.select(index(spear), false);
+    assert_eq!(j.choices().len(), 1);
+    assert!(
+        j.guides
+            .iter()
+            .any(|g| g.topic == "bond" && g.ready && !g.done)
+    );
+    assert!(!j.guides.iter().any(|g| g.done && g.topic == "butcher"));
+    j = notes(
+        &parts,
+        &[spear],
+        &["bond/civilization:flint_spear", "butcher"],
+    );
+    j.select(index(spear), false);
+    assert_eq!(j.choices().len(), 2);
+    j.turn(1);
+    assert_eq!(j.alternatives, [0, 1, 2, 2]);
+    assert!(j.guides.iter().any(|g| g.topic == "butcher" && g.done));
+}
+
+#[test]
+fn an_ordinary_torch_does_not_teach_treatment() {
+    let torch = crate::paleo::lighting::TORCH;
+    let seen = ["minecraft:stick", CORD, "civilization:resin"];
+    let book = notes(&seen, &[torch], &[]);
+    assert!(book.guides.iter().any(|g| g.topic == "torch" && g.done));
+    assert!(book.guides.iter().any(|g| g.topic == "coat" && !g.done));
+    let treated = notes(&seen, &[torch], &["coat"]);
+    assert!(treated.guides.iter().any(|g| g.topic == "coat" && g.done));
 }

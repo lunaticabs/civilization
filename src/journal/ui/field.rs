@@ -122,11 +122,13 @@ impl Journal {
             {
                 text = text.replace("{tool}", self.name_of(&tool.ids[self.preferred(tool)]));
             }
-            let variants = matches!(g.topic, "haft" | "edge" | "knap")
-                && self
-                    .guides
-                    .iter()
-                    .any(|other| !other.done && other.topic == g.topic && other.method != g.method);
+            let variants = matches!(
+                g.topic,
+                "haft" | "edge" | "knap" | "kit" | "join" | "tackle" | "process" | "bond"
+            ) && self
+                .guides
+                .iter()
+                .any(|other| !other.done && other.topic == g.topic && other.method != g.method);
             if part == "title" && (m.cooking() || variants) && self.book.has(raw) {
                 text = format!("{} · {}", self.name_of(raw), text);
             }

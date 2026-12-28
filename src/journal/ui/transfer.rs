@@ -7,7 +7,7 @@ use mod_api::{MenuClick, MenuRef, MouseButton};
 pub(super) struct Request {
     pub menu: MenuRef,
     pub method: &'static Method,
-    pub alternatives: [usize; 3],
+    pub alternatives: [usize; 4],
 }
 
 // Button callbacks have a read-only host. Submit on the next frame, without

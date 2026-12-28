@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::OnceLock};
 
 pub const STICK: &str = "civilization:digging_stick";
 pub const HARD: &str = "civilization:hardened_digging_stick";
-const FOODS: &[(&str, i32, f32)] = &[
+pub(crate) const FOODS: &[(&str, i32, f32)] = &[
     ("blackberry", 2, 0.6),
     ("wild_strawberry", 2, 0.6),
     ("lingonberry", 2, 0.8),
@@ -49,6 +49,7 @@ pub fn register(r: &mut dyn Registrar) {
     for &(name, _, _) in FOODS {
         keys.insert(name.into(), r.item_key(&format!("civilization:{name}")));
     }
+    keys.insert("bitumen".into(), r.item_key("civilization:bitumen"));
     for &raw in MEATS {
         let cooked = raw.replace("minecraft:", "minecraft:cooked_");
         keys.insert(raw.into(), r.item_key(raw));
@@ -74,7 +75,17 @@ pub fn register(r: &mut dyn Registrar) {
 // A workbench can take the original recipe even when prepare_item_craft
 // replaces its preview. Replace the recipes at data load for both grid sizes.
 pub fn station_recipes(e: &mut DataPackFilesEvent) {
-    for name in ["furnace", "smoker", "campfire", "soul_campfire"] {
+    for name in [
+        "furnace",
+        "smoker",
+        "campfire",
+        "soul_campfire",
+        "torch",
+        "soul_torch",
+    ]
+    .into_iter()
+    .chain(crate::tools::DISABLED_WOODEN_TOOL_RECIPES.iter().copied())
+    {
         e.files.push((
             format!("recipe/minecraft:{name}"),
             br#"{"type":"civilization:disabled_cooking_station"}"#.to_vec(),
@@ -195,46 +206,6 @@ pub(crate) fn harden(stack: &ItemStack) -> Option<ItemStack> {
 }
 fn blade(id: &str) -> bool {
     FLAKE_IDS.contains(&id) || KNIFE_IDS.contains(&id)
-}
-pub fn hunt(h: &mut dyn ServerHost, e: &mut LivingDropsEvent) {
-    if !matches!(
-        e.kind,
-        "minecraft:pig"
-            | "minecraft:cow"
-            | "minecraft:mooshroom"
-            | "minecraft:sheep"
-            | "minecraft:chicken"
-            | "minecraft:rabbit"
-            | "minecraft:cod"
-            | "minecraft:salmon"
-    ) {
-        return;
-    }
-    let attacker = (e.source.causing > 0)
-        .then(|| h.entity(e.source.causing as u32))
-        .flatten()
-        .map(LivingRef::new);
-    if let Some(tool) = attacker.and_then(|a| a.hand_item(h, Hand::Main)) {
-        let id = tool.item().id(h);
-        if blade(&id)
-            || matches!(
-                id.as_str(),
-                "civilization:flint_spear" | "civilization:obsidian_spear"
-            )
-        {
-            return;
-        }
-    }
-    let before = e.drops.len();
-    e.drops.retain(|d| {
-        let id = d.stack.item().id(h);
-        !MEATS.contains(&id.replace("minecraft:cooked_", "minecraft:").as_str())
-    });
-    if before != e.drops.len()
-        && let Some(p) = attacker.and_then(|a| a.player(h))
-    {
-        let _ = p.action_bar(h, crate::lang::tr("action.civilization.hunt"));
-    }
 }
 pub use habitat::{blocks, click, drops, prevent_planting, spent_root};
 

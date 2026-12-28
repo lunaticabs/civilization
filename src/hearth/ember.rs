@@ -77,9 +77,10 @@ pub fn tooltip(h: &dyn ClientHost, e: &mut ItemTooltipEvent) {
 pub fn wet(h: &dyn ServerHost, p: PlayerRef, l: LevelRef) -> bool {
     let entity = p.entity();
     entity.is_in_water(h) == Some(true)
-        || entity
-            .position(h)
-            .is_some_and(|pos| l.is_raining_at(h, pos.map(|v| v.floor() as i32)) == Some(true))
+        || !crate::paleo::rainwear(h, p)
+            && entity.position(h).is_some_and(|pos| {
+                crate::paleo::raining(h, l, pos.map(|v| v.floor() as i32)) == Some(true)
+            })
 }
 
 #[test]

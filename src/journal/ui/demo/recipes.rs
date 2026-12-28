@@ -240,6 +240,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(special, 8);
+        assert_eq!(special, 8 + crate::paleo::haft::HEADS.len());
     }
 }

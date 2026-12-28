@@ -381,7 +381,7 @@ impl Session {
             || living.hand_item(h, Hand::Main)?.item().id(h) != BOW
             || l.block_state(h, self.pos)?.block().id(h) != BOARD
             || ember::wet(h, p, l)
-            || l.is_raining_at(h, [x, y + 1, z])?
+            || crate::paleo::raining(h, l, [x, y + 1, z])?
         {
             return None;
         }

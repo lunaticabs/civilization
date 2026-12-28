@@ -1,7 +1,7 @@
 id = "civilization"
 name = "Civilization"
-version = "0.1.0"
-description = "Alpha covering most of the Paleolithic era. Knap stone tools, make cord and cook over a hearth. 测试版，目前只完成了旧石器时代的大部分内容。打开生存背包按 J 翻阅《文明手记》。"
+version = "0.2.0"
+description = "Paleolithic survival. Knap stone tools, hunt wild game and keep a fire burning through the night. 旧石器生存，打制石器、狩猎、装柄与守火。打开生存背包按 J 翻阅《文明手记》。"
 authors = ["lunaticabs"]
 license = "AGPL-3.0-only"
 license_url = "https://www.gnu.org/licenses/agpl-3.0.txt"
