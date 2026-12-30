@@ -3,8 +3,14 @@
 //! goals from overriding a retreat or giving herbivores a wolf attack.
 use super::*;
 mod calls;
+mod crocodile;
+mod mind;
+mod movement;
+mod sense;
+use mind::{Action, Mind, Scene};
 
 type Point = [f64; 3];
+const THINK_INTERVAL: i64 = 5;
 pub struct Wild(pub Species);
 pub struct Wary;
 struct Control(GoalFlags);
@@ -91,17 +97,20 @@ fn offset(mut pos: Point, from: Point, n: f64) -> Point {
     }
     pos
 }
-fn nearest(h: &dyn Host, l: LevelRef, pos: Point) -> Option<(PlayerRef, Point, f64)> {
-    l.online_players(h)?
+fn players(h: &dyn Host, l: LevelRef, pos: Point) -> impl Iterator<Item = (PlayerRef, Point, f64)> {
+    l.online_players(h)
+        .unwrap_or_default()
         .into_iter()
-        .filter_map(|p| {
+        .filter_map(move |p| {
             if p.is_creative(h)? || p.is_spectator(h)? || !p.entity().is_alive(h)? {
                 return None;
             }
             let at = p.entity().position(h)?;
             Some((p, at, distance(pos, at)))
         })
-        .min_by(|a, b| a.2.total_cmp(&b.2))
+}
+fn nearest(h: &dyn Host, l: LevelRef, pos: Point) -> Option<(PlayerRef, Point, f64)> {
+    players(h, l, pos).min_by(|a, b| a.2.total_cmp(&b.2))
 }
 fn radius(stage: &str, angry: bool) -> f64 {
     match stage {
@@ -111,7 +120,14 @@ fn radius(stage: &str, angry: bool) -> f64 {
         _ => 0.,
     }
 }
-fn fire(h: &dyn Host, l: LevelRef, pos: Point, target: Point, angry: bool) -> Option<(Point, f64)> {
+fn fire(
+    h: &dyn Host,
+    l: LevelRef,
+    pos: Point,
+    target: Point,
+    angry: bool,
+    submerged: bool,
+) -> Option<(Point, f64)> {
     let at = pos.map(|x| x.floor() as i32);
     l.block_entities(h, at.map(|x| x - 17), at.map(|x| x + 18))?
         .into_iter()
@@ -119,6 +135,7 @@ fn fire(h: &dyn Host, l: LevelRef, pos: Point, target: Point, angry: bool) -> Op
         .filter_map(|b| {
             let state = l.block_state(h, b.pos)?;
             let r = radius(state.property(&h.block_states(), "stage").ok()??, angry);
+            let r = if submerged { r * 0.3 } else { r };
             if r == 0. {
                 return None;
             }
@@ -133,310 +150,187 @@ fn fire(h: &dyn Host, l: LevelRef, pos: Point, target: Point, angry: bool) -> Op
         .max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Action {
-    Flee,
-    Wait,
-    Stalk,
-    Attack,
+const MEMORY: AttachmentType<Mind> = AttachmentType {
+    namespace: "civilization",
+    name: "wildlife_mind",
+    default: Mind::default,
+    copy_on_death: false,
+    sync: false,
+    codec: None,
+};
+
+fn memory(h: &mut dyn ServerHost, a: EntityRef) -> Mind {
+    MEMORY
+        .get_existing(h.attachments(), Holder::Entity(a.id()))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
-fn intent(
-    a: Species,
-    d: f64,
-    night: bool,
-    angry: bool,
-    cover: bool,
-    scent: bool,
-    coat: bool,
-) -> Action {
-    use Action::*;
-    if matches!(a, Deer | Sheep) {
-        return if d < 11. || angry { Flee } else { Wait };
+
+// Notify actual neighbours once, irrespective of loot rules. Seeing another
+// animal flee never rebroadcasts the alarm or renews the group's fear.
+fn alarm(h: &mut dyn ServerHost, a: EntityRef, kind: Species, duration: i64) -> Option<()> {
+    if !matches!(kind, Wolf | Hyena | Ox | Boar) {
+        return None;
     }
-    if angry {
-        return Attack;
-    }
-    match a {
-        Boar if d < 3.5 => Attack,
-        Ox if d < 2.5 => Attack,
-        Bear if d < 6. || (d < 10. && scent) => Attack,
-        Croc if d < 5.5 => Attack,
-        Wolf | Hyena if coat && d > 4. && !scent => Wait,
-        Wolf if night && d < 21. => Attack,
-        Hyena if (scent && d < 25.) || (night && d < 12.) => Attack,
-        Cat if d < 4. || ((cover || night) && d < 9.) => Attack,
-        Cat if (cover || night) && d < 17. => Stalk,
-        Wolf | Hyena if d < 6. => Flee,
-        _ => Wait,
-    }
-}
-fn raw(id: &str) -> bool {
-    crate::forage::MEATS.contains(&id)
-}
-fn forage(h: &mut dyn ServerHost, l: LevelRef, m: MobRef, pos: Point) -> bool {
-    let Some(near) = l.entities_in(h, pos.map(|x| x - 18.), pos.map(|x| x + 18.)) else {
-        return false;
-    };
-    let Some((item, food, at, d)) = near
-        .into_iter()
-        .filter_map(|a| {
-            let item = h.item_entity(a)?;
-            let food = item.stack(h)?;
-            let at = a.position(h)?;
-            raw(&food.item().id(h)).then_some((item, food, at, distance(pos, at)))
-        })
-        .min_by(|a, b| a.3.total_cmp(&b.3))
-    else {
-        return false;
-    };
-    if d < 1.6 {
-        if let Some(rest) = food.shrink(1) {
-            let _ = item.set_stack(h, rest);
-        } else {
-            item.entity().discard(h);
+    let l = a.level(h)?;
+    let until = l.game_time(h)? + duration;
+    let pos = a.position(h)?;
+    for other in l.entities_in(h, pos.map(|v| v - 14.), pos.map(|v| v + 14.))? {
+        if other != a
+            && other.is_alive(h) == Some(true)
+            && other.kind(h).and_then(|k| animal(&k.id(h))) == Some(kind)
+            && other.position(h).is_some_and(|p| distance(p, pos) <= 14.)
+        {
+            let mut mind = memory(h, other);
+            mind.frighten(until);
+            let _ = MEMORY.set(h.attachments(), Holder::Entity(other.id()), mind);
         }
-        m.entity()
-            .play_sound(h, "minecraft:entity.generic.eat", 0.7, 0.8);
-    } else {
-        m.move_to(h, at, 1.24);
     }
-    true
+    Some(())
 }
-fn think(h: &mut dyn ServerHost, a: EntityRef, species: Species) -> Option<()> {
+
+pub(crate) fn death(h: &mut dyn ServerHost, id: u32) {
+    if let Some(a) = h.entity(id)
+        && let Some(kind) = a.kind(h).and_then(|k| animal(&k.id(h)))
+    {
+        let _ = alarm(h, a, kind, 180);
+    }
+}
+
+fn think(h: &mut dyn ServerHost, a: EntityRef, kind: Species) -> Option<()> {
     let l = a.level(h)?;
     let now = l.game_time(h)?;
-    let t = now + i64::from(a.id());
-    if t % 5 != 0 || !a.is_alive(h)? {
+    let scheduled = (now + i64::from(a.id())) % THINK_INTERVAL == 0;
+    if !scheduled && !matches!(kind, Boar | Ox | Croc) {
+        return None;
+    }
+    let before = memory(h, a);
+    // A player running into a charge can pass through its entire forward
+    // reach between decisions. Recheck contact, without accelerating the rush.
+    if !scheduled
+        && before.bank.is_none()
+        && (before.action != Action::Charge || now < before.next_hit)
+    {
+        return None;
+    }
+    if !a.is_alive(h)? {
         return None;
     }
     let m = h.mob(a)?;
     if m.no_ai(h) == Some(true) || m.ai_paused(h) == Some(true) {
         return None;
     }
-    if species == Croc && a.air_supply(h).is_some_and(|n| n < 250) {
+    if kind == Croc && a.air_supply(h).is_some_and(|n| n < 250) {
         a.set_air_supply(h, 300);
     }
     let pos = a.position(h)?;
-    let (p, at, d) = nearest(h, l, pos)?;
-    if d > 40. {
-        if m.is_aggressive(h) == Some(true) {
+    if let Some(bank) = before.bank {
+        crocodile::climb(h, a, pos, bank);
+        if !scheduled {
+            return None;
+        }
+    }
+    if !scheduled && distance(pos, h.entity(before.target?)?.position(h)?) >= movement::reach(kind)
+    {
+        return None;
+    }
+    let mut mind = before;
+    mind.bank = None;
+    let hp = m.living().health(h)? / m.living().max_health(h)?.max(1.);
+    if mind.injury(now, hp, a.hurt_time(h).unwrap_or(0) > 0) {
+        let _ = alarm(h, a, kind, 80);
+    }
+    let wet = kind == Croc && a.is_in_water(h) == Some(true);
+    if wet && !matches!(mind.action, Action::Drag | Action::Bask) && crocodile::water(h, l, pos) {
+        mind.home = Some(pos);
+    }
+    let Some(mut target) = sense::select(h, l, a, kind, pos, &mind, now) else {
+        if mind.target.take().is_some() {
+            let resting = if kind == Croc && mind.home.is_some() {
+                Action::Recover
+            } else {
+                Action::Idle
+            };
+            mind.switch(resting, now);
             m.set_aggressive(h, false);
             m.stop(h);
         }
+        if kind == Croc {
+            crocodile::rest(h, m, pos, &mut mind, wet, now);
+        }
+        // Remember off-screen damage as well. A single injury must not
+        // keep renewing nearby animals' alarms after the player leaves.
+        if before != mind {
+            let _ = MEMORY.set(h.attachments(), Holder::Entity(a.id()), mind);
+        }
         return None;
-    }
-    let night = (12000..23500).contains(&l.day_time(h)?.rem_euclid(24000));
-    let wounded = m.living().last_attacker(h).is_some()
-        && m.living().health(h)? < m.living().max_health(h)?;
-    let angry = wounded
-        || (m.is_aggressive(h) == Some(true) && matches!(species, Bear | Boar | Ox) && d < 13.);
-    let person = LivingRef::new(p.entity());
-    let predator = !matches!(species, Sheep | Deer);
-    let peaceful = predator && l.difficulty(h) == Some("peaceful");
-    // Let players hear nearby wildlife even through cover or from inside a fire circle.
-    if predator && !peaceful {
-        calls::warn(h, l, a, species, now, pos, d);
-    }
-    let mut flee = None;
-    if predator && let Some((center, depth)) = fire(h, l, pos, at, angry) {
-        m.set_aggressive(h, false);
-        m.stop(h);
-        if depth > -0.5 {
-            flee = Some(center);
-        } else {
-            // Circle just outside the light instead of pathing through it.
-            let [x, y, z] = offset(pos, center, 1.);
-            let side = if a.id().is_multiple_of(2) { 1. } else { -1. };
-            m.move_to(
-                h,
-                [
-                    x + side * (z - center[2]) * 0.22,
-                    y,
-                    z - side * (x - center[0]) * 0.22,
-                ],
-                0.65,
-            );
-            m.look_at(h, at);
-            return Some(());
-        }
-    }
-    if predator
-        && !angry
-        && d < 5.5
-        && [Hand::Main, Hand::Off].into_iter().any(|hand| {
-            person
-                .hand_item(h, hand)
-                .is_some_and(|s| crate::paleo::flame(h, l, &s))
-        })
-    {
-        flee = Some(at);
-    }
-    if let Some(away) = flee {
-        m.stop(h);
-        m.set_aggressive(h, false);
-        let goal = offset(pos, away, 6.);
-        a.set_velocity(
-            h,
-            [(goal[0] - pos[0]) * 0.045, 0.10, (goal[2] - pos[2]) * 0.045],
-        );
-        m.move_to(h, goal, 1.45);
-        return Some(());
-    }
-    if species == Hyena && !angry && d > 3. && forage(h, l, m, pos) {
-        m.set_aggressive(h, false);
-        return Some(());
-    }
-    let scent = matches!(species, Hyena | Bear)
-        && d < 26.
-        && p.inventory(h)
-            .is_some_and(|items| items.iter().any(|s| raw(&s.item().id(h))));
-    let cell = a.block_position(h)?;
-    let cover = species == Cat
-        && (l.brightness(h, LightLayer::Sky, cell).unwrap_or(15) < 9
-            || l.block_state(h, cell).is_some_and(|s| {
-                crate::tools::FIBER_GRASS_BLOCKS.contains(&s.block().id(h).as_str())
-            }));
-    let coat = matches!(species, Wolf | Hyena)
-        && person
-            .equipment(h, EquipmentSlot::Chest)
-            .is_some_and(|s| s.item().id(h) == "civilization:fur_coat");
-    // A close pack comes to the aid of a wounded wolf, even in daylight.
-    let pack = species == Wolf
-        && !night
-        && d < 15.
-        && l.entities_in(h, pos.map(|x| x - 10.), pos.map(|x| x + 10.))
-            .is_some_and(|near| {
-                near.into_iter().any(|other| {
-                    other != a
-                        && other
-                            .kind(h)
-                            .is_some_and(|k| k.id(h) == "civilization:dire_wolf")
-                        && LivingRef::new(other).last_attacker(h) == Some(p.entity())
-                })
-            });
-    let action = if peaceful {
-        Action::Wait
-    } else {
-        intent(species, d, night, angry || pack, cover, scent, coat)
     };
-    m.set_aggressive(h, action == Action::Attack);
-    match action {
-        Action::Flee => {
-            m.move_to(h, offset(pos, at, 10.), 1.56);
+    let id = target.player.entity().id();
+    if mind.target != Some(id) {
+        if mind.action.attacking() || mind.action == Action::Windup {
+            mind.switch(Action::Recover, now);
+        } else if mind.action != Action::Recover {
+            mind.switch(Action::Idle, now);
         }
-        Action::Wait => {
-            if species == Croc && a.is_in_water(h) == Some(true) {
-                m.stop(h);
-            } else if t % 80 == 0 && m.is_done(h) != Some(false) {
-                let angle = (t as f64 * 1.72).sin() * std::f64::consts::PI;
-                m.move_to(
-                    h,
-                    [pos[0] + 5. * angle.cos(), pos[1], pos[2] + 5. * angle.sin()],
-                    0.72,
-                );
-            }
+        mind.target = Some(id);
+    }
+    let den = if kind == Bear {
+        refuge::entrance(h, a)
+    } else {
+        None
+    };
+    let s = &mut target.scene;
+    s.baby = m.living().baby(h) == Some(true);
+    s.night = (11000..23500).contains(&l.day_time(h)?.rem_euclid(24000));
+    s.peaceful = l.difficulty(h) == Some("peaceful");
+    s.cover = kind == Cat && sense::cover(h, l, pos);
+    if let Some(home) = den {
+        mind.home = Some(home.point(6.));
+        s.guarding = distance(target.at, home.point(2.)) < 8. && s.d < 14.;
+    } else if kind == Croc {
+        s.water = wet;
+        s.over_bank = !s.visible
+            && (wet || (mind.action == Action::Chase && mind.home.is_some()))
+            && crocodile::over_bank(h, l, pos, target.at);
+        if !wet && let Some(home) = mind.home {
+            s.inland = distance(pos, home);
         }
-        Action::Attack | Action::Stalk => {
-            m.look_at(h, at);
-            let visible = m.living().has_line_of_sight(h, p.entity()) == Some(true);
-            let reach = if matches!(species, Ox | Bear | Croc) {
-                2.3
-            } else {
-                1.8
-            };
-            if d < reach && visible && action == Action::Attack {
-                if t % 20 == 0 {
-                    let damage = match species {
-                        Ox => 8.,
-                        Boar => 6.,
-                        Bear => 10.,
-                        Cat => 9.,
-                        Croc => 7.,
-                        Wolf => 5.,
-                        _ => 4.,
-                    };
-                    if p.entity()
-                        .hurt(h, "minecraft:mob_attack", damage, Some(a), Some(a))
-                        == Some(true)
-                        && matches!(species, Boar | Ox)
-                    {
-                        let impulse = if species == Ox { 0.65 } else { 0.45 };
-                        let k = impulse / d.max(0.1);
-                        p.entity()
-                            .push(h, [(at[0] - pos[0]) * k, 0.22, (at[2] - pos[2]) * k]);
-                    }
-                }
-            } else {
-                let pace = if action == Action::Stalk {
-                    0.6
-                } else if matches!(species, Boar | Ox) {
-                    1.55
-                } else {
-                    1.23
-                };
-                if matches!(species, Cat | Croc | Boar | Wolf | Hyena)
-                    && visible
-                    && (2.0..5.).contains(&d)
-                    && t % 30 == 0
-                    && action == Action::Attack
-                {
-                    a.set_velocity(
-                        h,
-                        [
-                            (at[0] - pos[0]) / d * 0.68,
-                            0.25,
-                            (at[2] - pos[2]) / d * 0.68,
-                        ],
-                    );
-                }
-                m.move_to(h, at, pace);
-            }
-        }
+    }
+    let dangerous = !matches!(kind, Deer | Sheep) && !s.baby;
+    if scheduled && dangerous && !s.peaceful {
+        calls::warn(h, l, a, kind, now, pos, s.d);
+    }
+    let angry =
+        now < mind.hurt_until || matches!(kind, Bear | Boar | Ox) && mind.action.attacking();
+    let submerged = s.water && a.is_under_water(h) == Some(true);
+    let hazard = if !matches!(kind, Deer | Sheep) {
+        fire(h, l, pos, target.at, angry, submerged)
+            .or_else(|| (target.flame && !angry && !submerged).then_some((target.at, 1.)))
+    } else {
+        None
+    };
+    if let Some((source, depth)) = hazard {
+        mind.switch(Action::Flee, now);
+        m.set_aggressive(h, false);
+        movement::avoid_fire(h, m, pos, target.at, den, source, depth);
+    } else {
+        let near = if mind.afraid(now) {
+            sense::Nearby::default()
+        } else {
+            sense::nearby(h, l, a, pos, kind, &mut target)
+        };
+        movement::act(h, m, kind, pos, &target, &near, &mut mind);
+    }
+    if before != mind {
+        let _ = MEMORY.set(h.attachments(), Holder::Entity(a.id()), mind);
     }
     Some(())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn threat_depends_on_species_and_conditions() {
-        assert_eq!(
-            intent(Wolf, 10., true, false, false, false, false),
-            Action::Attack
-        );
-        assert_eq!(
-            intent(Wolf, 10., false, false, false, false, false),
-            Action::Wait
-        );
-        assert_eq!(
-            intent(Wolf, 10., true, false, false, false, true),
-            Action::Wait
-        );
-        assert_eq!(
-            intent(Hyena, 17., false, false, false, true, false),
-            Action::Attack
-        );
-        assert_eq!(
-            intent(Cat, 7., false, false, false, false, false),
-            Action::Wait
-        );
-        assert_eq!(
-            intent(Cat, 7., false, false, true, false, false),
-            Action::Attack
-        );
-        assert_eq!(
-            intent(Boar, 10., false, true, false, false, false),
-            Action::Attack
-        );
-        assert_eq!(
-            intent(Deer, 10., false, true, false, false, false),
-            Action::Flee
-        );
-        assert_eq!(
-            intent(Bear, 5., false, false, false, false, false),
-            Action::Attack
-        );
-    }
     #[test]
     fn only_open_fire_holds_angry_predators_at_range() {
         for stage in ["unlit", "ash", "hot_ash", "banked", "stack_1"] {

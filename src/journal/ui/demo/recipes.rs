@@ -43,7 +43,7 @@ impl Player {
         &self,
         h: &dyn ClientHost,
         p: &mut Page,
-        [x, y, w, _]: Rect,
+        [x, y, w, height]: Rect,
         m: &Method,
         step: usize,
         phase: f32,
@@ -132,12 +132,17 @@ impl Player {
         } else {
             title(h, &result.ids[0])
         };
-        item(p, h, &result.ids[0], x + 6., y + 104., 18.);
-        p.text(x + 27., y + 110., &p.fit(&output, w * 0.36), 0xffffd689);
+        item(p, h, &result.ids[0], x + 6., y + height - 22., 18.);
+        p.text(
+            x + 27.,
+            y + height - 16.,
+            &p.fit(&output, w * 0.36),
+            0xffffd689,
+        );
         let hint = tr(h, "orbit");
         p.text(
             x + w - 7. - p.d.text_width(&hint),
-            y + 110.,
+            y + height - 16.,
             &hint,
             0xffbdd3c5,
         );

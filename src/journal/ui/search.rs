@@ -47,25 +47,45 @@ impl Search {
         self.preview = None;
         self.fields.mouse_released(0);
     }
-    pub(super) fn draw(&mut self, h: &dyn ClientHost, p: &mut Page, rect: Rect, typing: bool) {
+    pub(super) fn draw(&mut self, h: &dyn ClientHost, p: &mut Page, mut rect: Rect, typing: bool) {
         let field = self.fields.text_field_mut(self.id).unwrap();
-        field.rect = rect;
-        if !typing {
-            let placeholder = tr(h, "search");
+        if !field.value().is_empty() {
+            rect[2] -= 19.;
             p.button(
-                rect,
-                if field.value().is_empty() {
-                    &placeholder
-                } else {
-                    field.value()
-                },
-                Action::Search,
+                [rect[0] + rect[2] + 2., rect[1], 17., rect[3]],
+                "X",
+                Action::ClearSearch,
                 false,
+            );
+        }
+        field.rect = rect;
+        p.hits.push((rect, Action::Search));
+        if !typing {
+            let [x, y, w, height] = rect;
+            p.d.fill(
+                rect,
+                if inside(rect, p.mouse) {
+                    RUST
+                } else {
+                    0xffc7a16b
+                },
+            );
+            p.d.fill([x + 1., y + 1., w - 2., height - 2.], 0xfffff5db);
+            let empty = field.value().is_empty();
+            let label = if empty {
+                tr(h, "search")
+            } else {
+                field.value().to_owned()
+            };
+            p.text(
+                x + 5.,
+                y + 5.,
+                &p.fit(&label, w - 10.),
+                if empty { MUTED } else { INK },
             );
             self.fields.set_focus(h, None);
             return;
         }
-        p.hits.push((rect, Action::Search));
         let original = self
             .preview
             .as_ref()
@@ -141,23 +161,73 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn preedit_does_not_filter_and_fire_bow_search_survives_playback() {
-        let mut j = Journal::default();
-        j.names = entries().iter().map(|e| e.name.to_owned()).collect();
-        let loc: mod_api::serde_json::Value = mod_api::serde_json::from_slice(
-            &std::fs::read("assets/civilization/lang/zh_cn.json").unwrap(),
-        )
+
+    fn chinese_names(j: &mut Journal) {
+        let lang: mod_api::serde_json::Value = mod_api::serde_json::from_slice(include_bytes!(
+            "../../../assets/civilization/lang/zh_cn.json"
+        ))
         .unwrap();
+        j.names = entries()
+            .iter()
+            .map(|e| {
+                lang[format!("item.civilization.{}", e.name)]
+                    .as_str()
+                    .unwrap_or(e.name)
+                    .to_owned()
+            })
+            .collect();
         j.aliases = entries()
             .iter()
             .map(|e| {
-                loc[format!("journal.civilization.pinyin.{}", e.name)]
+                lang[format!("journal.civilization.pinyin.{}", e.name)]
                     .as_str()
                     .unwrap()
-                    .into()
+                    .to_owned()
             })
             .collect();
+    }
+
+    #[test]
+    fn search_across_finds_does_not_expose_unseen_items_and_clears_to_the_grid() {
+        let names = [
+            "minecraft:flint",
+            "civilization:firewood",
+            "civilization:hearth",
+            "civilization:bundle_torch",
+        ];
+        let mut j = progression_tests::notes(&names, &[], &[]);
+        chinese_names(&mut j);
+        let all = j.visible();
+        for (query, expected) in [
+            ("火", &names[1..]),
+            ("Huo", &names[1..]),
+            ("bundle_torch", &names[3..]),
+            ("huo gong", &names[..0]),
+        ] {
+            j.apply(Action::Search, false);
+            j.search
+                .fields
+                .text_field_mut(j.search.id)
+                .unwrap()
+                .set_value(query);
+            j.filter();
+            let found: Vec<_> = j
+                .visible()
+                .into_iter()
+                .map(|i| entries()[i].id.as_str())
+                .collect();
+            assert_eq!(found, expected, "{query}");
+            assert_eq!(j.selected, expected.first().and_then(|id| index(id)));
+            j.apply(Action::ClearSearch, false);
+            assert!(j.search.value().is_empty() && !j.typing);
+            assert_eq!(j.visible(), all);
+        }
+    }
+
+    #[test]
+    fn preedit_does_not_filter_and_fire_bow_search_survives_playback() {
+        let mut j = Journal::default();
+        chinese_names(&mut j);
         j.show();
         j.debug = true;
         j.apply(Action::Tab(Tab::All), false);

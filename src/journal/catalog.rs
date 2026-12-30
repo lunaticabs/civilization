@@ -2,61 +2,43 @@
 use crate::{forage, hearth, knapping, rubble::HAMMERSTONES, tinder, tools};
 
 use crate::paleo::{self, haft, lighting};
+use crate::wildlife::hunt::{self, fishing};
 use std::sync::OnceLock;
 
-pub const CHAPTERS: &[(&str, &str)] = &[
-    (
-        "stone",
-        "flint basalt_chunk quartzite_pebble obsidian_shard limestone_chunk sandstone_chunk pyrite flint_flake basalt_flake obsidian_flake limestone_flake flint_blade obsidian_blade flint_spearhead obsidian_spearhead flint_axe_head basalt_axe_head obsidian_axe_head",
-    ),
-    (
-        "tools",
-        "plant_fiber fiber_cord stick flint_knife obsidian_knife flint_spear obsidian_spear flint_crude_axe basalt_crude_axe obsidian_crude_axe digging_stick hardened_digging_stick",
-    ),
-    (
-        "fire",
-        "firewood firewood_bundle hearth fireboard fire_bow tinder_nest cattail_head cattail_fluff tinder_fungus fungus_flesh amadou punkwood birch_bark wood_ash",
-    ),
-    (
-        "wild",
-        "blackberry wild_strawberry lingonberry cranberry wild_fig prickly_pear cattail_rhizome wild_yam wild_taro river_clam wood_mushroom wood_grub hazelnut pine_cone",
-    ),
-    (
-        "food",
-        "roasting_spit griddle roasted_cattail_rhizome roasted_wild_yam roasted_wild_taro roasted_clam clam_shell roasted_mushroom roasted_grub hazelnut_kernel roasted_hazelnut pine_nuts empty_pine_cone burnt_food",
-    ),
-    (
-        "meat",
-        "porkchop cooked_porkchop beef cooked_beef mutton cooked_mutton chicken cooked_chicken rabbit cooked_rabbit cod cooked_cod salmon cooked_salmon",
-    ),
-    ("remains", paleo::MATERIALS),
-    ("hunting", paleo::HUNTING),
-    ("camp", paleo::CAMP),
-];
+// Display order only. Unqualified paths belong to this mod.
+const ITEMS: &str = "
+    minecraft:flint basalt_chunk quartzite_pebble obsidian_shard limestone_chunk sandstone_chunk pyrite
+    flint_flake basalt_flake obsidian_flake limestone_flake flint_blade obsidian_blade
+    flint_spearhead obsidian_spearhead flint_axe_head basalt_axe_head obsidian_axe_head
+    plant_fiber fiber_cord minecraft:stick flint_knife obsidian_knife flint_spear obsidian_spear bone_harpoon
+    flint_crude_axe basalt_crude_axe obsidian_crude_axe digging_stick hardened_digging_stick
+    firewood firewood_bundle hearth fireboard fire_bow tinder_nest cattail_head cattail_fluff
+    tinder_fungus fungus_flesh amadou punkwood birch_bark wood_ash
+    blackberry wild_strawberry lingonberry cranberry wild_fig prickly_pear cattail_rhizome
+    wild_yam wild_taro river_clam wood_mushroom wood_grub hazelnut pine_cone
+    roasting_spit griddle roasted_cattail_rhizome roasted_wild_yam roasted_wild_taro roasted_clam
+    clam_shell roasted_mushroom roasted_grub hazelnut_kernel roasted_hazelnut pine_nuts empty_pine_cone burnt_food
+    minecraft:porkchop minecraft:cooked_porkchop minecraft:beef minecraft:cooked_beef
+    minecraft:mutton minecraft:cooked_mutton minecraft:chicken minecraft:cooked_chicken
+    minecraft:rabbit minecraft:cooked_rabbit minecraft:cod minecraft:cooked_cod minecraft:salmon minecraft:cooked_salmon
+";
+
 pub struct Entry {
     pub id: String,
     pub name: &'static str,
-    pub chapter: usize,
 }
 pub fn entries() -> &'static [Entry] {
     static ALL: OnceLock<Vec<Entry>> = OnceLock::new();
     ALL.get_or_init(|| {
-        CHAPTERS
-            .iter()
-            .enumerate()
-            .flat_map(|(chapter, (kind, names))| {
-                names.split_whitespace().map(move |name| {
-                    let ns = if *kind == "meat" || matches!(name, "stick" | "flint") {
-                        "minecraft"
-                    } else {
-                        "civilization"
-                    };
-                    Entry {
-                        id: format!("{ns}:{name}"),
-                        name,
-                        chapter,
-                    }
-                })
+        [ITEMS, paleo::MATERIALS, paleo::HUNTING, paleo::CAMP]
+            .into_iter()
+            .flat_map(str::split_whitespace)
+            .map(|path| {
+                let (ns, name) = path.split_once(':').unwrap_or(("civilization", path));
+                Entry {
+                    id: format!("{ns}:{name}"),
+                    name,
+                }
             })
             .collect()
     })
@@ -234,12 +216,21 @@ fn build() -> Vec<Method> {
         0,
     );
     let game = || one("civilization:carcass");
-    add(
-        vec![choice(&crate::wildlife::hunt::SPEARS)],
-        vec![game()],
-        "hunt",
-        0,
-    );
+    add(vec![choice(&hunt::SPEARS)], vec![game()], "hunt", 0);
+    for fish in fishing::CATCH {
+        add(
+            vec![choice(&[hunt::HARPOON, hunt::SPEARS[0], hunt::SPEARS[1]])],
+            vec![one(fish)],
+            "spearfish",
+            0,
+        );
+        add(
+            vec![one(fishing::ROD), choice(&fishing::BAIT)],
+            vec![one(fish)],
+            "angle",
+            0,
+        );
+    }
     for material in [
         "raw_hide",
         "sinew",
@@ -396,12 +387,12 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
         ],
     ),
     (
-        "civilization:bone_harpoon",
+        hunt::HARPOON,
         1,
         &[
-            "civilization:bone",
+            "#civilization:bone_or_antler",
             "minecraft:stick",
-            "civilization:fiber_cord",
+            "#civilization:fishing_lines",
             "#civilization:cutting_tools",
         ],
     ),
@@ -456,6 +447,15 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
         "civilization:fireboard",
         1,
         &["civilization:firewood", "civilization:firewood"],
+    ),
+    (
+        "civilization:fish_gorge",
+        1,
+        &[
+            "#civilization:bone_or_antler",
+            "civilization:plant_fiber",
+            "#civilization:cutting_tools",
+        ],
     ),
     (
         "civilization:fungus_flesh",
@@ -548,6 +548,15 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
         ],
     ),
     (
+        fishing::ROD,
+        1,
+        &[
+            "#civilization:fishing_hooks",
+            "#civilization:fishing_lines",
+            "minecraft:stick",
+        ],
+    ),
+    (
         "civilization:rawhide_strip",
         4,
         &["civilization:raw_hide", "#civilization:knives"],
@@ -565,6 +574,11 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
             "minecraft:stick",
             "#civilization:cutting_tools",
         ],
+    ),
+    (
+        "civilization:shell_hook",
+        1,
+        &["civilization:clam_shell", "#civilization:cutting_tools"],
     ),
     (
         "civilization:shelter",
@@ -594,6 +608,15 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
             "civilization:rawhide_strip",
             "civilization:bone_needle",
             "civilization:sinew",
+        ],
+    ),
+    (
+        "civilization:hide_mat",
+        1,
+        &[
+            "civilization:raw_hide",
+            "civilization:tinder_nest",
+            "civilization:fiber_cord",
         ],
     ),
     (
@@ -643,6 +666,22 @@ const CRAFTING: &[(&str, u32, &[&str])] = &[
     ),
 ];
 const TAGS: &[(&str, &[&str])] = &[
+    (
+        "#civilization:bone_or_antler",
+        &["civilization:bone", "civilization:antler"],
+    ),
+    (
+        "#civilization:fishing_hooks",
+        &[
+            "civilization:fish_gorge",
+            "civilization:bone_hook",
+            "civilization:shell_hook",
+        ],
+    ),
+    (
+        "#civilization:fishing_lines",
+        &[tools::FIBER_CORD_ID, "civilization:sinew"],
+    ),
     (
         "#civilization:knives",
         &["civilization:flint_knife", "civilization:obsidian_knife"],
@@ -749,13 +788,17 @@ mod tests {
     }
     #[test]
     fn hunting_and_equipment_have_a_route_without_birch() {
-        // Seed the test with the existing stone and fire chapters, no local
-        // trees, bitumen, harvested wildlife, or finished equipment.
-        let mut available: BTreeSet<_> = entries()
-            .iter()
-            .filter(|e| e.chapter < 3 && e.name != "birch_bark")
-            .map(|e| e.id.as_str())
-            .collect();
+        // Start with basic supplies, independent of the order of the journal.
+        let mut available = BTreeSet::from([
+            "minecraft:flint",
+            "minecraft:stick",
+            "civilization:quartzite_pebble",
+            "civilization:sandstone_chunk",
+            "civilization:plant_fiber",
+            "civilization:firewood",
+            "civilization:hearth",
+            "civilization:cattail_fluff",
+        ]);
         loop {
             let count = available.len();
             for method in methods() {
@@ -776,12 +819,17 @@ mod tests {
                 break;
             }
         }
-        for e in entries().iter().filter(|e| e.chapter >= 6) {
-            match e.name {
+        assert!(available.contains(hunt::HARPOON));
+        for name in [paleo::MATERIALS, paleo::HUNTING, paleo::CAMP]
+            .into_iter()
+            .flat_map(str::split_whitespace)
+        {
+            let id = format!("civilization:{name}");
+            match name {
                 "bark_poncho" | "bitumen" | "birch_tar" | "resin" | "resin_glue" => {
-                    assert!(!available.contains(e.id.as_str()))
+                    assert!(!available.contains(id.as_str()))
                 }
-                _ => assert!(available.contains(e.id.as_str()), "no route to {}", e.id),
+                _ => assert!(available.contains(id.as_str()), "no route to {id}"),
             }
         }
         for (head, tool) in haft::HEADS {

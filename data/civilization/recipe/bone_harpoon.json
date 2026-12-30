@@ -2,9 +2,9 @@
   "type": "minecraft:crafting_shapeless",
   "category": "equipment",
   "ingredients": [
-    "civilization:bone",
+    "#civilization:bone_or_antler",
     "minecraft:stick",
-    "civilization:fiber_cord",
+    "#civilization:fishing_lines",
     "#civilization:cutting_tools"
   ],
   "result": {

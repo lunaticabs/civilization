@@ -12,6 +12,7 @@ mod tinder;
 mod tools;
 mod trees;
 mod wildlife;
+use wildlife::hunt::fishing::view as fishing_view;
 
 use mod_api::{
     self, BlockDropsEvent, BlocksEvent, BreakBlockEvent, Flow, Hooks, HostSide, ItemsEvent,
@@ -41,6 +42,7 @@ impl Hooks for Mod {
         trees::fall::models(e);
         hearth::cooking::models(e);
         e.models.push(hearth::bow::PULLING.into());
+        fishing_view::models(e);
     }
     fn model_baking_completed(
         &self,
@@ -48,6 +50,7 @@ impl Hooks for Mod {
         _: &mut mod_api::ModelBakingCompletedEvent,
     ) {
         hearth::bow::resolve_model(h);
+        fishing_view::resolve(h);
     }
 
     fn register_block_tint_sources(
@@ -181,6 +184,7 @@ impl Hooks for Mod {
         _: &mut mod_api::ClientDisconnectingEvent,
     ) {
         journal::reset();
+        paleo::climate::clear();
         hearth::strike::clear();
     }
 
@@ -189,7 +193,9 @@ impl Hooks for Mod {
         _: &dyn mod_api::ClientHost,
         event: &mut mod_api::RenderHandEvent,
     ) -> Flow {
-        if trees::chop::active(event.render.player_entity_id as u32) {
+        if trees::chop::active(event.render.player_entity_id as u32)
+            || fishing_view::replaces(event.render.hand)
+        {
             return Flow::Cancel;
         }
         hearth::strike::render(event)
@@ -213,10 +219,11 @@ impl Hooks for Mod {
 
     fn render_level_stage(
         &self,
-        _: &dyn mod_api::ClientHost,
+        h: &dyn mod_api::ClientHost,
         e: &mut mod_api::RenderLevelStageEvent<'_>,
     ) {
         trees::fall::render(e);
+        fishing_view::render(h, e);
     }
     fn client_level_unload(
         &self,
@@ -225,6 +232,8 @@ impl Hooks for Mod {
     ) {
         trees::chop::reset();
         trees::fall::clear();
+        fishing_view::clear();
+        paleo::climate::clear();
     }
     fn server_stopping(&self, h: &mut dyn ServerHost, _: &mut mod_api::ServerStoppingEvent) {
         trees::flush(h);
@@ -415,9 +424,9 @@ impl Hooks for Mod {
     fn screen_mouse_button_released_pre(
         &self,
         _: &dyn mod_api::ClientHost,
-        _: &mut mod_api::ScreenMouseButtonReleasedPreEvent<'_>,
+        event: &mut mod_api::ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
-        if journal::release() {
+        if journal::release(event.button, event.screen.mouse) {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -439,7 +448,7 @@ impl Hooks for Mod {
         _: &dyn mod_api::ClientHost,
         event: &mut mod_api::ScreenMouseDraggedPreEvent<'_>,
     ) -> Flow {
-        if journal::drag(event.button, event.delta) {
+        if journal::drag(event.button, event.screen.mouse, event.delta) {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -593,8 +602,17 @@ impl Hooks for Mod {
     fn player_tick_post(&self, side: HostSide, e: &mut mod_api::PlayerTickPostEvent) {
         if let HostSide::Server(h) = side {
             paleo::tick_player(h, e.player);
-            paleo::lighting::tick_player(h, e.player);
         }
+    }
+    fn hud_status_layout(
+        &self,
+        _: &mut dyn mod_api::ClientHost,
+        e: &mut mod_api::HudStatusLayoutEvent<'_>,
+    ) {
+        paleo::climate::status_layout(e.layout);
+    }
+    fn gui_layer_post(&self, h: &dyn mod_api::ClientHost, e: &mut mod_api::GuiLayerPostEvent<'_>) {
+        paleo::climate::hud(h, e);
     }
     fn can_continue_sleeping(
         &self,
@@ -602,6 +620,15 @@ impl Hooks for Mod {
         e: &mut mod_api::CanContinueSleepingEvent,
     ) -> Option<bool> {
         paleo::sleep(h, e)
+    }
+    fn player_deep_sleep(&self, h: &mut dyn ServerHost, e: &mut mod_api::PlayerDeepSleepEvent) {
+        paleo::deep_sleep(h, e.player);
+    }
+    fn attack_entity(&self, h: &mut dyn ServerHost, e: &mut mod_api::AttackEntityEvent) -> Flow {
+        wildlife::hunt::attack(h, e)
+    }
+    fn living_death_post(&self, h: &mut dyn ServerHost, e: &mut mod_api::LivingDeathPostEvent) {
+        wildlife::death(h, e.entity);
     }
     fn living_drops(&self, h: &mut dyn ServerHost, e: &mut mod_api::LivingDropsEvent) -> Flow {
         wildlife::hunt::drops(h, e);

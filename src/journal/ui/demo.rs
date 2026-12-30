@@ -75,7 +75,7 @@ impl Player {
             Control::Exit => {}
         }
     }
-    pub(super) fn draw(&mut self, h: &dyn ClientHost, p: &mut Page, x: f32, y: f32, w: f32) {
+    pub(super) fn draw(&mut self, h: &dyn ClientHost, p: &mut Page, [x, y, w, height]: Rect) {
         self.tick(h.millis());
         let t = |key: &str| tr(h, key);
         let step = self.step();
@@ -95,7 +95,8 @@ impl Player {
             act(Control::Exit),
             false,
         );
-        let r = [x + 5., y + 27., w - 10., 126.];
+        let bottom = y + height;
+        let r = [x + 5., y + 27., w - 10., height - 98.];
         p.d.fill(r, 0xff203537);
         p.hits.push((r, act(Control::Orbit)));
         scene::draw(h, p, r, self, step, phase);
@@ -118,7 +119,7 @@ impl Player {
         }
         let span = (w - 8.) / 4.;
         for i in 0..4 {
-            let r = [x + 5. + span * i as f32, y + 154., span - 2., 8.];
+            let r = [x + 5. + span * i as f32, bottom - 70., span - 2., 8.];
             let line = [r[0], r[1] + 2., r[2], 4.];
             p.d.fill(line, if inside(r, p.mouse) { RUST } else { 0xffcfb489 });
             if i <= step {
@@ -154,7 +155,7 @@ impl Player {
             ],
         };
         if let Some(item) = icon(h, ids[step]) {
-            p.d.item(item, [x + 9., y + 165.], 22.);
+            p.d.item(item, [x + 9., bottom - 59.], 22.);
         }
         let caption = if step == 3 && m.is_some_and(|m| m.inputs[0].has("civilization:pine_cone")) {
             t("demo.cone")
@@ -171,7 +172,7 @@ impl Player {
             }
             line.replace("%s", &m.map_or(0, |m| m.amount).to_string())
         };
-        p.paragraph([x + 38., y + 166., w - 47., 30.], &caption);
+        p.paragraph([x + 38., bottom - 58., w - 47., 30.], &caption);
         let bw = ((w - 22.) / 4.).floor();
         for (i, (label, control)) in [
             ("prev", Control::Skip(-1)),
@@ -192,7 +193,7 @@ impl Player {
         .enumerate()
         {
             p.button(
-                [x + 5. + (bw + 4.) * i as f32, y + 201., bw, 17.],
+                [x + 5. + (bw + 4.) * i as f32, bottom - 23., bw, 17.],
                 &t(label),
                 act(control),
                 i == 1,
@@ -374,25 +375,17 @@ impl Journal {
         self.apply(Action::Control(c), false)
     }
 }
-pub(crate) fn drag(button: i32, [dx, dy]: [f32; 2]) -> bool {
-    with(|s| {
-        if button == 0
-            && let Some(player) = &mut s.player
-            && player.dragging
-        {
-            player.yaw = (player.yaw + dx * 0.9) % 360.;
-            player.pitch = (player.pitch + dy * 0.5).clamp(12., 60.);
+impl Player {
+    pub(super) fn drag(&mut self, [dx, dy]: [f32; 2]) {
+        if self.dragging {
+            self.yaw = (self.yaw + dx * 0.9) % 360.;
+            self.pitch = (self.pitch + dy * 0.5).clamp(12., 60.);
         }
-        s.open
-    })
-}
-pub(crate) fn release() -> bool {
-    with(|s| {
-        if let Some(player) = &mut s.player {
-            player.dragging = false;
-        }
-        s.open
-    })
+    }
+
+    pub(super) fn release(&mut self) {
+        self.dragging = false;
+    }
 }
 #[cfg(test)]
 mod tests {

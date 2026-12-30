@@ -194,13 +194,20 @@ mod tests {
                 .iter()
                 .any(|(path, _)| path == "recipe/minecraft:furnace")
         );
-        for name in ["torch", "soul_torch"] {
-            assert!(
-                files
-                    .iter()
-                    .any(|(path, _)| path == &format!("recipe/minecraft:{name}"))
-            );
+        for name in ["torch", "soul_torch", "fishing_rod"] {
+            let (_, recipe) = files
+                .iter()
+                .find(|(path, _)| path == &format!("recipe/minecraft:{name}"))
+                .unwrap();
+            let rule: mod_api::serde_json::Value = mod_api::serde_json::from_slice(recipe).unwrap();
+            assert_eq!(rule["type"], "civilization:disabled_cooking_station");
         }
+        let (_, treasure) = files
+            .iter()
+            .find(|(path, _)| path == "loot_table/minecraft:gameplay/fishing/treasure")
+            .unwrap();
+        let table: mod_api::serde_json::Value = mod_api::serde_json::from_slice(treasure).unwrap();
+        assert!(table["pools"].as_array().unwrap().is_empty());
         assert!(
             !files
                 .iter()

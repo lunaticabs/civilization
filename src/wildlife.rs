@@ -1,7 +1,9 @@
 //! Wild populations use the engine's mob pathfinding, damage and save format.
 mod behavior;
+pub(crate) use behavior::death;
 pub(crate) mod hunt;
 mod model;
+mod refuge;
 use mod_api::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +208,7 @@ fn attach<P: EntityPart>(r: &mut dyn Registrar, id: &str, part: P) {
 }
 
 pub fn register(r: &mut dyn Registrar) {
+    refuge::register(r);
     // Separate entries prevent a missing optional vanilla type from disabling all removals.
     for name in EXCLUDED.split_whitespace() {
         r.declare_biome_modifier_selecting(

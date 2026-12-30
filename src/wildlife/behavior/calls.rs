@@ -99,8 +99,19 @@ mod tests {
             let (_, volume, _) = warning(species, radius).unwrap();
             assert!(16. * f64::from(volume) > radius);
             assert_eq!(
-                intent(species, radius, true, false, true, true, false),
-                Action::Wait
+                Mind::default().decide(
+                    species,
+                    &Scene {
+                        d: radius,
+                        visible: true,
+                        night: true,
+                        cover: true,
+                        meat: 5,
+                        water: true,
+                        ..Default::default()
+                    }
+                ),
+                Action::Idle
             );
         }
         assert!(warning(Deer, 1.).is_none());

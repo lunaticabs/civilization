@@ -82,6 +82,7 @@ pub fn station_recipes(e: &mut DataPackFilesEvent) {
         "soul_campfire",
         "torch",
         "soul_torch",
+        "fishing_rod",
     ]
     .into_iter()
     .chain(crate::tools::DISABLED_WOODEN_TOOL_RECIPES.iter().copied())
@@ -91,6 +92,10 @@ pub fn station_recipes(e: &mut DataPackFilesEvent) {
             br#"{"type":"civilization:disabled_cooking_station"}"#.to_vec(),
         ));
     }
+    e.files.push((
+        "loot_table/minecraft:gameplay/fishing/treasure".into(),
+        br#"{"type":"minecraft:fishing","pools":[]}"#.to_vec(),
+    ));
 }
 struct DisabledStation;
 impl CraftingRecipeKind for DisabledStation {

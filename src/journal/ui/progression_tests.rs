@@ -10,7 +10,7 @@ const PYRITE: &str = "civilization:pyrite";
 const CORD: &str = "civilization:fiber_cord";
 const PORK: &str = "minecraft:porkchop";
 
-fn notes(seen: &[&str], made: &[&str], practice: &[&str]) -> Journal {
+pub(super) fn notes(seen: &[&str], made: &[&str], practice: &[&str]) -> Journal {
     let mut j = Journal::default();
     for &id in seen {
         j.book.records.insert(id.into(), 1);
@@ -238,19 +238,22 @@ fn a_shared_hearth_supports_cooking_without_ignition_credit() {
     assert!(j.player.is_some());
     assert!(j.book.practice.len() == 1);
 }
-#[test]
-fn the_full_tree_groups_all_mastered_variants_into_nine_skills() {
-    use Skill::*;
+pub(super) fn full_tree() -> Journal {
     let ids = entries().iter().map(|e| e.id.as_str()).collect::<Vec<_>>();
     // Seeing everything must not confer a single skill.
     let mut j = notes(&ids, &[], &[]);
     assert!(!j.guides.iter().any(|g| g.done));
     for m in methods() {
         let product = &m.outputs[0].ids[0];
-        if m.action == "hits" || m.action == "craft" || m.cooking() {
+        if matches!(m.action, "hits" | "craft" | "cut") || m.cooking() {
             j.book.records.insert(product.clone(), 2);
         }
-        if m.cooking() || matches!(m.action, "bond" | "process" | "scrape") {
+        if m.cooking()
+            || matches!(
+                m.action,
+                "bond" | "process" | "scrape" | "angle" | "spearfish"
+            )
+        {
             j.book.practice.insert(format!("{}/{product}", m.action));
         }
     }
@@ -262,20 +265,30 @@ fn the_full_tree_groups_all_mastered_variants_into_nine_skills() {
     }
     j.show();
     j.apply(Action::Tab(Tab::Tree), false);
-    assert_eq!(
-        j.nodes(),
-        [Stone, Cord, Haft, Fire, Keep, Cook, Hunt, Bind, Gear]
-    );
+    j
+}
+
+#[test]
+fn the_full_tree_groups_methods_by_the_skill_they_prove() {
+    use Skill::*;
+    let mut j = full_tree();
+    assert_eq!(j.nodes(), Skill::ALL);
     for (skill, variants) in [
         (Stone, 11),
         (Cord, 1),
+        (Carve, 1),
         (Haft, 7),
+        (Hearth, 1),
         (Fire, 2),
-        (Keep, 6),
+        (Keep, 3),
         (Cook, 27),
-        (Hunt, 15),
-        (Bind, 19),
-        (Gear, 12),
+        (Light, 4),
+        (Hunt, 5),
+        (Butcher, 8),
+        (Fish, 8),
+        (Bind, 17),
+        (Gear, 6),
+        (Sew, 9),
     ] {
         j.apply(Action::Node(skill), false);
         let routes = j.routes();
@@ -304,10 +317,14 @@ fn back_restores_the_exact_tree_route_and_note() {
 #[test]
 fn both_languages_cover_every_generated_question() {
     let mut topics = std::collections::BTreeSet::new();
+    let mut leads = std::collections::BTreeSet::new();
     let ids: Vec<_> = entries().iter().map(|e| e.id.as_str()).collect();
     let mut collect = |j: Journal| {
         for g in j.guides {
             topics.insert(g.topic);
+            if g.skill.is_some() && !g.done {
+                leads.insert(g.topic);
+            }
         }
     };
     for &id in &ids {
@@ -320,6 +337,10 @@ fn both_languages_cover_every_generated_question() {
         let path = format!("assets/civilization/lang/{lang}.json");
         let text: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for topic in &leads {
+            let key = format!("journal.civilization.tree.lead.{topic}");
+            assert!(text[&key].is_string(), "{lang} {key}");
+        }
         for topic in &topics {
             for part in ["title", "hint", "answer"] {
                 let key = format!("journal.civilization.guide.{topic}.{part}");
@@ -361,6 +382,20 @@ fn sleep_shelter_and_sealing_have_separate_clues_before_crafting() {
 }
 
 #[test]
+fn hide_bedding_uses_one_nest_and_the_same_hide_that_can_roof_a_shelter() {
+    let hide = "civilization:raw_hide";
+    let nest = "civilization:tinder_nest";
+    let mat = "civilization:hide_mat";
+    let j = notes(&[CORD, hide, "civilization:firewood"], &[], &[]);
+    let lead = j.guides.iter().find(|g| g.topic == "hide_mat").unwrap();
+    assert!(!lead.ready && !lead.done);
+    assert!(j.guides.iter().any(|g| g.topic == "shelter" && g.ready));
+    let j = notes(&[CORD, hide, nest], &[mat], &[]);
+    assert!(j.guides.iter().any(|g| g.topic == "hide_mat" && g.done));
+    assert!(!j.guides.iter().any(|g| g.topic == "sleep" && g.done));
+}
+
+#[test]
 fn glue_and_butchery_need_firsthand_evidence() {
     let spear = "civilization:flint_spear";
     let parts = [
@@ -390,6 +425,70 @@ fn glue_and_butchery_need_firsthand_evidence() {
     j.turn(1);
     assert_eq!(j.alternatives, [0, 1, 2, 2]);
     assert!(j.guides.iter().any(|g| g.topic == "butcher" && g.done));
+}
+
+#[test]
+fn catches_require_the_right_method_and_species() {
+    let rod = "civilization:primitive_fishing_rod";
+    let spear = "civilization:bone_harpoon";
+    let seen = [
+        rod,
+        spear,
+        "civilization:river_clam",
+        "minecraft:salmon",
+        "minecraft:cod",
+    ];
+    let gift = notes(&seen, &[], &["hunt"]);
+    for action in ["angle", "spearfish"] {
+        let leads: Vec<_> = gift.guides.iter().filter(|g| g.topic == action).collect();
+        assert_eq!(leads.len(), 1);
+        assert!(leads[0].ready && !leads[0].done);
+    }
+    let caught = notes(
+        &seen,
+        &[],
+        &["angle/minecraft:salmon", "spearfish/minecraft:cod"],
+    );
+    for m in methods()
+        .iter()
+        .filter(|m| matches!(m.action, "angle" | "spearfish"))
+    {
+        assert_eq!(
+            caught.book.published(m),
+            (m.action == "angle") == m.outputs[0].has("minecraft:salmon")
+        );
+    }
+    assert!(
+        !caught
+            .guides
+            .iter()
+            .any(|g| g.done && g.skill == Some(Skill::Hunt))
+    );
+    assert_eq!(
+        caught
+            .guides
+            .iter()
+            .filter(|g| g.skill == Some(Skill::Fish))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn the_shell_route_needs_neither_a_land_kill_nor_a_bone() {
+    let shell = "civilization:clam_shell";
+    let hook = "civilization:shell_hook";
+    let rod = "civilization:primitive_fishing_rod";
+    let mut j = notes(&[shell, FLAKE, CORD, "minecraft:stick"], &[hook], &[]);
+    let g = j.guides.iter().find(|g| g.topic == "rod").unwrap();
+    assert!(g.ready && !g.done);
+    let m = g.recipe().unwrap();
+    assert!(m.outputs[0].has(rod));
+    assert_eq!(m.inputs[0].ids[j.preferred(&m.inputs[0])], hook);
+    assert!(!m.inputs[0].has("civilization:wooden_hook"));
+    j.select(index(hook), false);
+    assert_eq!(j.choices().len(), 1);
+    assert!(j.choices()[0].inputs[0].has(shell));
 }
 
 #[test]

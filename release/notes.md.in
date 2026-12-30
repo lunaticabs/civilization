@@ -2,30 +2,27 @@
 
 **Minecraft $game · Horizon `$nightly` · lunaticabs**
 
-**这是测试版。目前只完成了旧石器时代的大部分内容，后续时代尚未开放。** 欢迎试玩并反馈遇到的问题。
+**本次更新加入了狩猎系统和温度系统，优化了《文明手记》。** 目前可体验旧石器时代，后续时代尚未开放。
 
-支持简体中文和英语，跟随游戏语言设置。Choose English (US) or 简体中文 in Options → Language.
+## 本次更新
 
-从碎石堆里捡起燧石，在河边找块合适的锤石。等指针落进绿区，一片能割开草茎的石刃就有了。第一晚，试试看能不能靠自己生的火吃上一口热食。
+- **狩猎系统**　听兽声辨别方向，潜行接近，按住右键蓄力投矛。用石刀分割猎物，取走肉、皮和筋骨。别把肉留得太久，斑鬣狗也会来抢食。到了河边，还可以用倒刺骨鱼叉叉鱼，或给原始钓具挂饵垂钓。
+- **温度系统**　饱食度下方的冷热表会随群系、海拔、昼夜和天气变化。受寒会让你走得更慢，酷热会让你更快饥饿。雨夜找一处岩厦，在火塘旁铺好干燥的睡垫。白天太热时，试试去树荫下乘凉。
+- **《文明手记》优化**　在生存背包按 **J**，从「我的发现」里按图标或名称查找物品。科技树现在可以拖动和缩放，点击节点就能追溯材料来源、查看后续用途。返回全图时会保留刚才的位置和缩放比例。
 
-- 打制石器，割草取纤维，搓绳装柄。
-- 采集野果、菌菇和引火物，用火弓或燧石与黄铁矿取火。
-- 在火塘旁用灰烬、木签和石板烤制食物。
-- 打开生存背包按 **J** 翻阅《文明手记》，查看线索、三维推演和自己的科技树。
+[旧石器野外指南](https://github.com/$owner/civilization/blob/v$version/docs/hunting.md) · [文明手记图解](https://github.com/$owner/civilization/blob/v$version/docs/field-journal.md)
 
-本版还更新了黄铁矿的物品贴图，调整了手记按钮和标题的宽度，并改进了中英文打制与火塘提示。
-
-本次只提供单个原生模组 **`$filename`**。选用兼容的 Horizon 实例。首次构建前请阅读原生代码提示，确认信任后再继续。建议新建生存世界，旧世界请先备份。联机时服务端和每位玩家要用相同版本。
+**安装与升级**　附件为独立原生模组 **`$filename`**，支持简体中文和英语。请使用最新的 Horizon Nightly，不保证旧版兼容。首次构建前请查看[对应源码](https://github.com/$owner/civilization/tree/v$version)。建议新建生存世界或先备份旧存档。旧世界里的新增岩厦只会出现在新生成的区块。联机时服务端和每位玩家需安装相同版本。
 
 ## English
 
-**This is a test release. It covers most of the Paleolithic era. Later eras are not yet playable.**
+**This alpha adds hunting and a temperature system and improves the Field Journal.** The Paleolithic era is playable. Later eras are still in development.
 
-The first alpha follows a single evening, from a loose piece of flint to a hot meal. Knap a blade, make a cord, gather tinder and light a hearth by friction or sparks. Cook in the ashes, on wooden spits or on a stone griddle.
+- **Hunting.** Follow animal calls, sneak within range and hold use to charge a spear throw. Butcher fallen game with a stone knife for meat, hides, sinew and bone. Spotted hyenas can steal meat from a carcass. At the river, try a barbed harpoon or a baited fishing rod.
+- **Temperature.** The gauge below the hunger bar responds to biome, elevation, time of day and weather. Cold slows you down and heat makes you hungry faster. Find shade during the day and lay a dry mat near a hearth in a rock shelter on rainy nights.
+- **Field Journal.** Press **J** in your survival inventory to browse discoveries in a grid or search by name. Pan and zoom the skill tree, then select a skill to trace its materials and uses. The map remembers your position and zoom when you return.
 
-Press **J** in your survival inventory for the Field Journal. Each hint follows a discovery. You can reveal the full method or watch a 3D demonstration without spending materials. This build also updates the pyrite texture, gives journal labels more room and improves English and Chinese feedback for knapping and hearths.
-
-Install the standalone native mod in a compatible Horizon instance. Review the [source](https://github.com/$owner/civilization/tree/v$version) before allowing the native build. Start a new survival world or back up an existing one. The server and all clients need the same mod version.
+**Installation and upgrades.** Use the latest Horizon Nightly. Older builds are unsupported. Review the [source](https://github.com/$owner/civilization/tree/v$version) before allowing Horizon to build the standalone native mod. Start a fresh survival world or back up an existing one. Rock shelters appear in newly generated chunks. Install the same version on the server and all clients. Choose English (US) or 简体中文 in Options → Language.
 
 ## AI 使用说明 · AI disclosure
 

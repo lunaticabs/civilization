@@ -124,7 +124,7 @@ impl Journal {
             }
             let variants = matches!(
                 g.topic,
-                "haft" | "edge" | "knap" | "kit" | "join" | "tackle" | "process" | "bond"
+                "haft" | "edge" | "knap" | "kit" | "sew" | "join" | "tackle" | "process" | "bond"
             ) && self
                 .guides
                 .iter()
@@ -138,6 +138,13 @@ impl Journal {
     pub(super) fn guide_title(&self, h: &dyn ClientHost, g: Guide) -> String {
         if g.done {
             if let Some(m) = g.recipe() {
+                if matches!(m.action, "angle" | "spearfish") {
+                    return format!(
+                        "{} · {}",
+                        tr(h, m.action),
+                        self.name_of(&m.outputs[0].ids[0])
+                    );
+                }
                 if m.cooking() {
                     return format!(
                         "{} · {}",
@@ -157,7 +164,7 @@ impl Journal {
         &self,
         h: &dyn ClientHost,
         p: &mut Page,
-        [x, y, w, _]: Rect,
+        [x, y, w, height]: Rect,
         id: &str,
     ) {
         let mut links: Vec<_> = self
@@ -179,7 +186,8 @@ impl Journal {
             return;
         }
         p.text(x, y + 3., &tr(h, "related"), MUTED);
-        for (row, (i, g)) in links.into_iter().take(4).enumerate() {
+        let rows = ((height - 14.) / 20.) as usize;
+        for (row, (i, g)) in links.into_iter().take(rows).enumerate() {
             let rect = [x, y + 17. + row as f32 * 20., w, 17.];
             let over = inside(rect, p.mouse);
             p.d.fill(rect, if over { GREEN } else { 0xfff1d8a4 });
@@ -212,25 +220,25 @@ impl Journal {
         &mut self,
         h: &dyn ClientHost,
         p: &mut Page,
-        x: f32,
-        y: f32,
-        w: f32,
+        [x, y, w, height]: Rect,
         inventory: bool,
     ) {
         let t = |k: &str| tr(h, k);
         let left = (w * 0.35).floor();
         let a = x + left + 10.;
         let right = w - left - 19.;
-        p.d.fill([x, y + 23., left, 201.], 0xfff2dcae);
-        p.d.fill([x + left, y + 23., 2., 201.], 0xffbd9561);
+        p.d.fill([x, y + 23., left, height - 23.], 0xfff2dcae);
+        p.d.fill([x + left, y + 23., 2., height - 23.], 0xffbd9561);
         let questions = self.questions();
         let at = questions
             .iter()
             .position(|&i| i == self.nav.guide)
             .unwrap_or(0);
-        let start = at / 8 * 8;
+        let capacity = (((height - 67.) / 19.) as usize).max(1);
+        let start = at / capacity * capacity;
+        let bottom = y + height;
         p.text(x + 9., y + 32., &t("questions"), MUTED);
-        for (n, &i) in questions.iter().skip(start).take(8).enumerate() {
+        for (n, &i) in questions.iter().skip(start).take(capacity).enumerate() {
             let g = self.guides[i];
             let r = [x + 5., y + 46. + n as f32 * 19., left - 10., 17.];
             let active = i == self.nav.guide;
@@ -250,16 +258,17 @@ impl Journal {
             p.hits.push((r, Action::Guide(i)));
         }
         // Page controls skip a full list, while the wheel moves one question.
-        let pages = questions.len().div_ceil(8);
+        let pages = questions.len().div_ceil(capacity);
         if pages > 1 {
-            let to = |step| Action::Guide(questions[cycle(start / 8, step, pages) * 8]);
-            p.button([x + 6., y + 203., 15., 13.], "<", to(-1), false);
+            let to =
+                |step| Action::Guide(questions[cycle(start / capacity, step, pages) * capacity]);
+            p.button([x + 6., bottom - 21., 15., 13.], "<", to(-1), false);
             p.middle(
-                [x + 22., y + 203., left - 44., 13.],
-                &format!("{}/{}", start / 8 + 1, pages),
+                [x + 22., bottom - 21., left - 44., 13.],
+                &format!("{}/{}", start / capacity + 1, pages),
                 INK,
             );
-            p.button([x + left - 21., y + 203., 15., 13.], ">", to(1), false);
+            p.button([x + left - 21., bottom - 21., 15., 13.], ">", to(1), false);
         }
         let back = !self.history.is_empty();
         if back {
@@ -306,9 +315,11 @@ impl Journal {
         }
         let recipe = g.recipe().filter(|_| full);
         let lines = p.wrap(&content, right);
-        let rows = if recipe.is_some() { 9 } else { 12 };
+        let end = bottom - if recipe.is_some() { 60. } else { 30. };
+        let rows = (((end - y - 71.) / 10.) as usize).max(1);
         self.text_pages = lines.len().div_ceil(rows).max(1);
-        let page = self.nav.text_page.min(self.text_pages - 1);
+        self.nav.text_page = self.nav.text_page.min(self.text_pages - 1);
+        let page = self.nav.text_page;
         for (i, line) in lines.iter().skip(rows * page).take(rows).enumerate() {
             p.text(a, y + 71. + i as f32 * 10., line, INK);
         }
@@ -316,22 +327,22 @@ impl Journal {
             let mut dx = a;
             for (out, groups) in [(false, &m.inputs), (true, &m.outputs)] {
                 if out {
-                    p.text(dx, y + 173., "->", RUST);
+                    p.text(dx, bottom - 51., "->", RUST);
                     dx += 16.;
                 }
                 for group in groups {
                     let id = &group.ids[self.preferred(group)];
                     if let Some(i) = index(id) {
-                        let r = [dx, y + 166., 22., 22.];
+                        let r = [dx, bottom - 58., 22., 22.];
                         let hot = inside(r, p.mouse);
                         p.d.fill(r, if hot { 0xffd2ac70 } else { 0xffebd5a5 });
                         if let Some(k) = self.icons[i] {
-                            p.d.item(k, [dx + 2., y + 168.], 17.);
+                            p.d.item(k, [dx + 2., bottom - 56.], 17.);
                         }
                         if group.count > 1 {
                             p.d.text(
                                 &group.count.to_string(),
-                                [dx + 14., y + 179.],
+                                [dx + 14., bottom - 45.],
                                 0xffffffff,
                                 true,
                             );
@@ -341,8 +352,8 @@ impl Journal {
                         }
                         if hot {
                             let name = p.fit(&self.names[i], right);
-                            p.d.fill([a, y + 155., right, 11.], PAPER);
-                            p.text(a, y + 156., &name, GREEN);
+                            p.d.fill([a, bottom - 69., right, 11.], PAPER);
+                            p.text(a, bottom - 68., &name, GREEN);
                         }
                     }
                     dx += 24.;
@@ -353,7 +364,7 @@ impl Journal {
                 && let Some(menu) = h.screen_menu()
             {
                 p.button(
-                    [a + right - 19., y + 168., 19., 18.],
+                    [a + right - 19., bottom - 56., 19., 18.],
                     "+",
                     Action::Fill(menu),
                     true,
@@ -365,7 +376,7 @@ impl Journal {
         if !g.done {
             let bw = if right < 200. { 77. } else { 90. };
             p.button(
-                [dx, y + 198., bw, 18.],
+                [dx, bottom - 26., bw, 18.],
                 &t(if full { "fold" } else { "answer" }),
                 Action::Answer,
                 !full,
@@ -374,12 +385,17 @@ impl Journal {
         }
         if let Some(l) = lesson {
             let bw = (a + right - dx - if self.text_pages > 1 { 59. } else { 0. }).min(86.);
-            p.button([dx, y + 198., bw, 18.], &t("watch"), Action::Demo(l), false);
+            p.button(
+                [dx, bottom - 26., bw, 18.],
+                &t("watch"),
+                Action::Demo(l),
+                false,
+            );
         }
-        p.arrows(a + right - 57., y + 200., 57., page, self.text_pages, false);
+        p.arrows(a + right - 57., bottom - 24., 57., page, self.text_pages);
         if let Some(key) = self.error {
-            p.d.fill([a, y + 149., right, 15.], PAPER);
-            p.text(a, y + 152., &p.fit(&t(key), right), RUST);
+            p.d.fill([a, bottom - 75., right, 15.], PAPER);
+            p.text(a, bottom - 72., &p.fit(&t(key), right), RUST);
         }
     }
 }

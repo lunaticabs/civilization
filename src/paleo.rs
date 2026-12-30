@@ -1,6 +1,7 @@
 //! Items shared by hunting, the camp and composite tools.
 mod basket;
 mod camp;
+pub(crate) mod climate;
 pub(crate) mod haft;
 mod kit;
 pub(crate) mod lighting;
@@ -9,12 +10,12 @@ use crate::{
     lang::{number, tr},
 };
 pub(crate) use basket::{ID as BASKET, basket_click};
-pub use camp::{click, covered, raining, sleep};
-pub use kit::{heat, heated, tick_player, tooltip};
+pub use camp::{click, covered, deep_sleep, raining, sleep};
+pub use kit::{heat, heated, tooltip};
 use mod_api::*;
 pub const MATERIALS: &str = "carcass raw_hide thick_fur sinew bone antler animal_fat fang claw rawhide_strip tanned_hide bone_glue hide_glue waterproof_glue resin resin_glue birch_tar bitumen hardened_handle bone_sleeve antler_sleeve sleeved_handle";
-pub const HUNTING: &str = "wooden_hook bone_hook atlatl snare bone_needle bone_harpoon hide_pouch gathering_basket spear_bag";
-pub const CAMP: &str = "grass_cloak bark_poncho hide_bracers hide_leggings hide_robe fur_coat shelter straw_mat burning_stick bundle_torch grease_lamp";
+pub const HUNTING: &str = "wooden_hook bone_hook atlatl snare bone_needle fish_gorge shell_hook primitive_fishing_rod hide_pouch gathering_basket spear_bag";
+pub const CAMP: &str = "grass_cloak bark_poncho hide_bracers hide_leggings hide_robe fur_coat shelter straw_mat hide_mat burning_stick bundle_torch grease_lamp";
 pub fn blocks(e: &mut BlocksEvent) {
     camp::blocks(e);
     basket::blocks(e);
@@ -34,7 +35,7 @@ pub fn items(e: &mut ItemsEvent) {
         }
         let durability = match name {
             "bone_needle" => 24,
-            "bone_harpoon" => 48,
+            "primitive_fishing_rod" => 32,
             "atlatl" => 64,
             _ => armor.map_or(0, |v| v.1),
         };
@@ -50,6 +51,7 @@ pub fn items(e: &mut ItemsEvent) {
                         | "grease_lamp"
                         | "shelter"
                         | "straw_mat"
+                        | "hide_mat"
                         | "hardened_handle"
                         | "sleeved_handle"
                         | "carcass"
@@ -97,6 +99,7 @@ pub fn register(r: &mut dyn Registrar) {
     haft::register(r);
     kit::register(r);
     camp::register(r);
+    climate::register(r);
     basket::register(r);
     lighting::register(r);
 }
@@ -149,12 +152,21 @@ pub fn slot(n: i32) -> Option<u32> {
 pub fn rainwear(h: &dyn Host, p: PlayerRef) -> bool {
     LivingRef::new(p.entity())
         .equipment(h, EquipmentSlot::Chest)
-        .is_some_and(|s| {
-            matches!(
-                s.item().id(h).as_str(),
-                "civilization:grass_cloak" | "civilization:bark_poncho"
-            )
-        })
+        .is_some_and(|s| rainproof(&s.item().id(h)))
+}
+fn rainproof(id: &str) -> bool {
+    matches!(id, "civilization:grass_cloak" | "civilization:bark_poncho")
+}
+pub fn tick_player(h: &mut dyn ServerHost, p: PlayerRef) {
+    kit::tick_player(h, p);
+    lighting::tick_player(h, p);
+    if let Some(l) = p.level(h)
+        && let Some(now) = l.game_time(h)
+        && now % 10 == 0
+    {
+        camp::wake_notice(h, p, now);
+        climate::tick(h, p, l, now);
+    }
 }
 pub fn flame(h: &dyn Host, l: LevelRef, s: &ItemStack) -> bool {
     matches!(

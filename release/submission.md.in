@@ -1,17 +1,17 @@
-**Project** — `civilization` · new native mod · $version
+**Project** — `civilization` · native mod update · $version
 
 **File** — https://github.com/$owner/civilization/releases/download/v$version/$filename
 
 **Source** — https://github.com/$owner/civilization/tree/v$version
 
-Civilization $version is an alpha test release covering most of the Paleolithic era. Later eras are not yet playable. Players can knap stone tools, twist plant fiber into cord, gather wild foods, start a fire and cook over a hearth. A Field Journal tracks each player's discoveries. This submission contains one native mod for client and server with no other mod dependencies.
+Civilization $version adds hunting and fishing, a temperature system and improvements to the Field Journal. Players can throw spears, butcher game, find shelter and follow links on a zoomable skill tree. The mod runs on the client and server and requires no other mods.
 
 AI tools assisted with development, documentation and release preparation. The mod does not use any AI service at runtime.
 
 ## Native code review
 
-- The mod registers items, blocks and world generation. It handles interactions, crafting, tree felling and journal screens through Horizon's mod API.
-- It stores discoveries and techniques in player data in the world. Tree placement uses Horizon's chunk attachments. Horizon's game connection carries journal updates, knapping input and state, fire striking and falling tree animations.
+- The mod registers items, blocks, wildlife and rock shelters through Horizon's mod API. The server handles animal behavior, loot, fishing, thermal comfort and sleep.
+- Discoveries and techniques stay in player data. Entity attachments store spear and carcass state. Placed logs use chunk attachments. The game connection carries temperature readings, fishing line visuals, journal updates, knapping input and state, fire strikes and falling tree animations.
 - The client reads the optional `CIVILIZATION_JOURNAL_DEBUG` environment variable to show the development catalogue. The mod does not launch external processes or contact third-party services. File reads in the unit tests check the project's resources.
 
 ## Exact SDK build

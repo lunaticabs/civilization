@@ -160,10 +160,10 @@ fn advance(h: &mut dyn ServerHost, dart: EntityRef) -> Option<()> {
         return None;
     };
     let mut s = ItemStack::from_saved_nbt(h, tag)?;
-    let owner = h
+    let player = h
         .player(uuid.to_string_lossy().parse().ok()?)
-        .filter(|p| p.level(h) == Some(l))
-        .map(|p| p.entity());
+        .filter(|p| p.level(h) == Some(l));
+    let owner = player.map(|p| p.entity());
     let pos = dart.position(h)?;
     let speed = dart.velocity(h)?;
     let to = std::array::from_fn(|i| pos[i] + speed[i]);
@@ -185,20 +185,26 @@ fn advance(h: &mut dyn ServerHost, dart: EntityRef) -> Option<()> {
     let mut hard = false;
     if let Some(t) = target {
         let victim = t.entity;
-        let harpoon = id == HARPOON && fish(&victim.kind(h)?.id(h));
-        let damage = if harpoon {
-            tools::weapon_damage(18.) as f32
-        } else {
-            f32::from_bits(*bits)
-        };
-        // Death loot may run after the projectile has been removed. Keep the
-        // attribution on this victim, only for a lethal blow.
-        if id != HARPOON || harpoon {
-            victim.add_tag(h, MARK);
-        }
-        let hit = victim.hurt(h, "minecraft:trident", damage, Some(dart), owner);
-        if hit != Some(true) || LivingRef::new(victim).health(h).is_some_and(|hp| hp > 0.) {
-            victim.remove_tag(h, MARK);
+        let kind = victim.kind(h)?.id(h);
+        let slipped =
+            fishing::CATCH.contains(&kind.as_str()) && slips(h, victim, id == HARPOON, player);
+        if !slipped {
+            let damage = if id == HARPOON && fish(&kind) {
+                tools::weapon_damage(18.) as f32
+            } else {
+                f32::from_bits(*bits)
+            };
+            // Loot can run after the projectile is removed. Only a lethal
+            // fish strike needs attribution, independent of the current hand.
+            if fish(&kind) {
+                victim.add_tag(h, MARK);
+            }
+            let hit = victim.hurt(h, "minecraft:trident", damage, Some(dart), owner);
+            if fish(&kind)
+                && (hit != Some(true) || LivingRef::new(victim).health(h).is_some_and(|hp| hp > 0.))
+            {
+                victim.remove_tag(h, MARK);
+            }
         }
         at = t.location;
     } else if let Some(ray) = ray {
@@ -231,10 +237,8 @@ fn advance(h: &mut dyn ServerHost, dart: EntityRef) -> Option<()> {
                 rng.next_int().rem_euclid(100) < if id == SPEARS[1] { 45 } else { 20 }
             })?;
         let limit = paleo::haft::limit(&s, h.max_damage(s.item()).unwrap_or(40));
-        let wear = (if chipped { 8 } else { 1 })
-            + owner
-                .and_then(|a| LivingRef::new(a).player(h))
-                .map_or(0, |p| paleo::haft::wet(h, p, &s) as u32);
+        let wear =
+            (if chipped { 8 } else { 1 }) + player.map_or(0, |p| paleo::haft::wet(h, p, &s) as u32);
         if s.damage() + wear < limit {
             s.set_damage(s.damage() + wear);
             let [x, y, z] = at;

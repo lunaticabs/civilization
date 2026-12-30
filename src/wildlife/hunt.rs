@@ -3,13 +3,15 @@
 use super::*;
 use crate::{journal, lang::tr, paleo, tools};
 pub(crate) mod carcass;
+pub(crate) mod fishing;
 mod spear;
 pub const SPEARS: [&str; 2] = ["civilization:flint_spear", "civilization:obsidian_spear"];
 const MARK: &str = "civilization.speared";
-const HARPOON: &str = "civilization:bone_harpoon";
+pub(crate) const HARPOON: &str = "civilization:bone_harpoon";
 pub fn register(r: &mut dyn Registrar) {
     spear::register(r);
     carcass::register(r);
+    fishing::register(r);
 }
 pub fn renderers(e: &mut RegisterEntityRenderersEvent) {
     spear::renderers(e);
@@ -17,6 +19,62 @@ pub fn renderers(e: &mut RegisterEntityRenderersEvent) {
 }
 fn cutting(id: &str) -> bool {
     tools::KNIFE_IDS.contains(&id) || tools::FLAKE_IDS.contains(&id)
+}
+
+// Roll once, before damage. A fish that slips off swims away alive. Barbs
+// hold in the top two blocks of water and still help on deeper strikes.
+fn holds(barbed: bool, deep: bool, roll: i32) -> bool {
+    let chances = if !barbed {
+        1
+    } else if deep {
+        2
+    } else {
+        4
+    };
+    roll.rem_euclid(4) < chances
+}
+
+fn slips(
+    h: &mut dyn ServerHost,
+    victim: EntityRef,
+    barbed: bool,
+    player: Option<PlayerRef>,
+) -> bool {
+    if victim.is_in_water(h) != Some(true) {
+        return false;
+    }
+    let (Some(level), Some([x, y, z])) = (victim.level(h), victim.block_position(h)) else {
+        return false;
+    };
+    let deep = barbed
+        && [1, 2].into_iter().all(|dy| {
+            level.fluid_state(h, [x, y + dy, z]).is_some_and(|f| {
+                Some(f.fluid) == h.fluid_key("minecraft:water")
+                    || Some(f.fluid) == h.fluid_key("minecraft:flowing_water")
+            })
+        });
+    if level.with_random(h, |rng| holds(barbed, deep, rng.next_int())) != Some(false) {
+        return false;
+    }
+    if let Some(p) = player {
+        let _ = p.action_bar(h, tr("action.civilization.fish.slip"));
+    }
+    victim.play_sound(h, "minecraft:entity.fishing_bobber.splash", 0.6, 1.3);
+    true
+}
+
+pub fn attack(h: &mut dyn ServerHost, e: &AttackEntityEvent) -> Flow {
+    if fishing::CATCH.contains(&e.kind)
+        && let Some(p) = h.players().acting_player()
+        && let Some(stack) = LivingRef::new(p.entity()).hand_item(h, Hand::Main)
+        && let id = stack.item().id(h)
+        && (id == HARPOON || SPEARS.contains(&id.as_str()) || cutting(&id))
+        && let Some(victim) = h.entity(e.entity as u32)
+        && slips(h, victim, id == HARPOON, Some(p))
+    {
+        return Flow::Cancel;
+    }
+    Flow::Continue
 }
 pub fn small(id: &str) -> bool {
     matches!(
@@ -104,8 +162,11 @@ pub fn drops(h: &mut dyn ServerHost, e: &mut LivingDropsEvent) {
         || (e.source.direct == e.source.causing
             && (cutting(&weapon) || SPEARS.contains(&weapon.as_str()) || weapon == HARPOON))
     {
-        if let Some(p) = player {
-            journal::practice(h, p, "hunt");
+        if let Some(p) = player
+            && (thrown || !cutting(&weapon))
+            && e.drops.iter().any(|d| d.stack.item().id(h) == e.kind)
+        {
+            journal::result(h, p, e.kind, Some("spearfish"));
         }
     } else {
         e.drops.retain(|d| {
@@ -125,6 +186,14 @@ pub fn drops(h: &mut dyn ServerHost, e: &mut LivingDropsEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn barbs_hold_in_shallow_water_and_plain_points_slip() {
+        let caught = |barbed, deep| (-8..8).filter(|&roll| holds(barbed, deep, roll)).count();
+        assert_eq!(caught(false, false), 4);
+        assert_eq!(caught(false, true), 4);
+        assert_eq!(caught(true, true), 8);
+        assert_eq!(caught(true, false), 16);
+    }
     #[test]
     fn medium_and_heavy_game_always_supply_hafting_materials() {
         for p in POPULATIONS {

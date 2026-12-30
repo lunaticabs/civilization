@@ -161,6 +161,38 @@ fn slots(h: &dyn Host, data: &Compound) -> Vec<Option<ItemStack>> {
         })
         .collect()
 }
+
+// Spawn always puts the meat in slot zero. Re-read the same server-side
+// inventory at bite time, in case a player or another scavenger got there first.
+pub(crate) fn has_meat(h: &mut dyn ServerHost, body: EntityRef) -> bool {
+    CONTENTS
+        .get_existing(h.attachments(), Holder::Entity(body.id()))
+        .ok()
+        .flatten()
+        .is_some_and(|data| data.contains_key(&"0".into()))
+}
+
+pub(crate) fn scavenge(h: &mut dyn ServerHost, body: EntityRef) -> Option<()> {
+    let holder = Holder::Entity(body.id());
+    let mut data = CONTENTS.get_existing(h.attachments(), holder).ok()??;
+    let key = "0".into();
+    let Tag::Compound(saved) = data.get(&key)? else {
+        return None;
+    };
+    let stack = ItemStack::from_saved_nbt(h, saved)?;
+    if !crate::forage::MEATS.contains(&stack.item().id(h).as_str()) {
+        return None;
+    }
+    if let Some(rest) = stack.shrink(1) {
+        data.insert(key, Tag::Compound(rest.to_saved_nbt(h)?));
+    } else {
+        data.remove(&key);
+    }
+    CONTENTS.set(h.attachments(), holder, data.clone()).ok()?;
+    refresh(h, body, &data);
+    Some(())
+}
+
 fn valid(h: &dyn Host, p: PlayerRef, body: EntityRef, reach: EntityReach) -> bool {
     p.is_spectator(h) == Some(false)
         && p.entity().is_alive(h) == Some(true)
@@ -289,7 +321,12 @@ fn take(h: &mut dyn ServerHost, e: &MenuClickedEvent) -> Option<()> {
         let _ = p.action_bar(h, tr("action.civilization.carcass.full"));
         return None;
     }
-    let remaining = slots(h, &data);
+    refresh(h, body, &data);
+    Some(())
+}
+
+fn refresh(h: &mut dyn ServerHost, body: EntityRef, data: &Compound) {
+    let remaining = slots(h, data);
     let empty = remaining.iter().all(Option::is_none);
     let viewers: Vec<_> = VIEWS
         .lock()
@@ -309,7 +346,6 @@ fn take(h: &mut dyn ServerHost, e: &MenuClickedEvent) -> Option<()> {
     if empty {
         body.discard(h);
     }
-    Some(())
 }
 pub fn close(e: &MenuClosedEvent) {
     VIEWS.lock().unwrap().remove(&(e.uuid, e.window));

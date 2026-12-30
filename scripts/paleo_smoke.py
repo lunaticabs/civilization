@@ -1,5 +1,6 @@
 """Reproduce the Paleolithic gameplay checks in smoke.py's disposable world."""
 import math
+from pathlib import Path
 import re
 import time
 
@@ -67,10 +68,103 @@ def exercise(ctl, wait_for):
         return {s["slot"]: s for s in ctl("screen").get("slots", [])
                 if 300 <= s["slot"] < 327 and s.get("item")}
 
+    command("gamerule minecraft:send_command_feedback false")
     command("fill -10 69 -8 10 77 17 air")
     command("fill -10 68 -8 10 68 17 grass_block")
     command("tp @s 0.5 69 0.5 0 6")
     command("gamemode survival")
+    command("fill -2 67 2 2 67 7 clay")
+    command("fill -2 68 2 2 68 7 water")
+    command("item replace entity @s weapon.mainhand with minecraft:fishing_rod")
+    wait_for("old rod", lambda: "minecraft:fishing_rod" in inventory())
+    ctl("look-at", 0.5, 68.9, 4.5)
+    ctl("use-item")
+    ctl("wait", 6)
+    assert "原版钓鱼竿已停用" in ctl("messages")["actionbar"]
+    assert not any(e["type"] == "minecraft:fishing_bobber" for e in ctl("entities")["entities"])
+
+    craft("bone", "plant_fiber", "flint_flake")
+    assert has("fish_gorge") and has("flint_flake")["damage"] == 1
+    craft("clam_shell", "flint_knife")
+    assert has("shell_hook") and has("flint_knife")["damage"] == 1
+    for hook, line in [("fish_gorge", "fiber_cord"), ("bone_hook", "sinew"), ("shell_hook", "fiber_cord")]:
+        craft(hook, line, "minecraft:stick")
+        assert has("primitive_fishing_rod")["durability_left"] == 32
+
+    def cast(until):
+        ctl("mouse", "right", "down")
+        try:
+            wait_for("start cast", lambda: (ctl("state")["using"] or {}).get("ticks", 0) >= 10)
+            if until == "bite":
+                ctl("screenshot", Path("target/dev/smoke/paleo-fishing.png").resolve())
+                wait_for("fish bites", lambda: "鱼咬钩了" in (ctl("messages")["actionbar"] or ""), 8)
+                ctl("screenshot", Path("target/dev/smoke/paleo-bite.png").resolve())
+            elif until == "blocked":
+                command("setblock 0 69 3 stone")
+                wait_for("line broken", lambda: "空钩收回" in (ctl("messages")["actionbar"] or ""), 3)
+                command("setblock 0 69 3 air")
+            else:
+                ctl("wait", until)
+        finally:
+            ctl("mouse", "right", "up")
+        ctl("wait", 5)
+
+    def catch_count():
+        return sum(s["count"] for k, s in inventory().items() if k in ("minecraft:cod", "minecraft:salmon"))
+
+    ctl("select", "civilization:primitive_fishing_rod")
+    equip("roasted_grub", "offhand")
+    ctl("look-at", 0.5, 68.9, 4.5)
+    cast(2)
+    assert "缺少钓饵" in ctl("messages")["actionbar"] and has("roasted_grub") and not catch_count()
+    command("give @s civilization:wood_grub 2")
+    equip("river_clam", "offhand")
+    ctl("look", 180, 30)
+    cast(2)
+    assert has("river_clam") and has("wood_grub")["count"] == 2
+    # Aim near the forward edge of a water block. Rechecking the line
+    # must still hit that block, including when a cast just crosses a seam.
+    ctl("look-at", 0.5, 68.9, 4.03)
+    cast(2)
+    assert "civilization:river_clam" not in inventory() and has("wood_grub")["count"] == 2
+    assert not catch_count() and has("primitive_fishing_rod")["durability_left"] == 32
+    cast("bite")
+    assert has("wood_grub")["count"] == 1 and catch_count() == 1, (inventory(), ctl("messages")["actionbar"])
+    assert has("primitive_fishing_rod")["damage"] == 1
+    cast(145)
+    assert "civilization:wood_grub" not in inventory() and catch_count() == 1
+    assert has("primitive_fishing_rod")["damage"] == 1
+    equip("river_clam", "offhand")
+    cast("blocked")
+    assert "civilization:river_clam" not in inventory() and catch_count() == 1
+    print("Paleolithic: tackle, bait selection, dry, early, successful, late and blocked casts passed", flush=True)
+
+    craft("antler", "minecraft:stick", "sinew", "flint_flake")
+    ctl("select", "civilization:bone_harpoon")
+    command("summon cod 0.5 68.35 4.5 {NoAI:1b,NoGravity:1b}")
+    ctl("look-at", 0.5, 68.75, 4.5)
+    ctl("mouse", "right", "down")
+    wait_for("harpoon charge", lambda: (ctl("state")["using"] or {}).get("ticks", 0) >= 20)
+    ctl("mouse", "right", "up")
+    ctl("wait", 15)
+    command("tp @s 0.5 68 4.5")
+    wait_for("speared cod", lambda: "minecraft:cod" in inventory(), 5)
+    assert has("bone_harpoon")["damage"] == 1
+    ctl("select", "civilization:bone_harpoon")
+    command("summon salmon 0.5 68.35 5.5 {NoAI:1b,NoGravity:1b}")
+    salmon = wait_for("salmon", lambda: next((e for e in ctl("entities")["entities"]
+                                              if e["type"] == "minecraft:salmon"
+                                              and e["distance"] < 2), None))
+    ctl("wait", 20)
+    ctl("attack", salmon["id"])
+    command("tp @s 0.5 68 5.5")
+    wait_for("close-range salmon", lambda: "minecraft:salmon" in inventory(), 5)
+    assert has("bone_harpoon")["damage"] == 2
+    command("tp @s 0.5 69 0.5 0 6")
+    command("fill -2 68 2 2 68 7 grass_block")
+    reset()
+    print("Paleolithic: barbed antler harpoon, throw, recovery and melee fishing passed", flush=True)
+
     # Supplying NBT exercises the same untamed wolf defaults as loading a chunk.
     equip("obsidian_spear")
     for kind, x, hp in [("brown_bear", -2, 64), ("smilodon", 4, 44)]:
@@ -91,6 +185,7 @@ def exercise(ctl, wait_for):
 
     craft("flint_spearhead", "hardened_handle", "sinew", "resin_glue")
     assert has("flint_spear")["max_damage"] == 82
+    ctl("select", "civilization:flint_spear")
     equip("atlatl", "offhand")
     command("summon civilization:deer 0 69 7 {NoAI:1b,Health:3.0f}")
     ctl("look", 0, 4)
@@ -337,6 +432,8 @@ def exercise(ctl, wait_for):
     ctl("interact", 0, 68, 2)
     wait_for("roof", lambda: block(0, 71, 2) == "civilization:shelter_roof")
     assert block(-1, 69, 2) == "civilization:shelter_post"
+    craft("raw_hide", "tinder_nest", "fiber_cord")
+    assert has("hide_mat")
     craft("tinder_nest", "tinder_nest", "fiber_cord")
     ctl("select", "civilization:straw_mat")
     ctl("interact", 0, 68, 2)
@@ -346,11 +443,16 @@ def exercise(ctl, wait_for):
     wait_for("rain", lambda: ctl("state")["weather"]["raining"])
     time.sleep(1)
     reset()
+    command('setblock 0 69 3 civilization:hearth[stage=roaring]{fuel:15000,heat:660,dimension:"minecraft:overworld"}')
     ctl("interact", 0, 69, 2)
     wait_for("sleeping under cover", lambda: ctl("state")["sleeping"], 4)
     wait_for("next morning", lambda: ctl("state")["time"]["time_of_day"] < 1000)
-    print("Paleolithic: shelter and sleep in rain passed", flush=True)
+    command("setblock 0 69 3 air")
+    print("Paleolithic: shelter and fireside sleep in rain passed", flush=True)
 
+    # A wolf flanking to the left can lose sight of the player behind a
+    # shelter post. Isolate the fire test from the previous sleep test.
+    command("fill -1 69 1 1 71 3 air")
     command("tp @s 3.5 69 0.5 0 5")
     command("difficulty normal")
     command("weather clear")

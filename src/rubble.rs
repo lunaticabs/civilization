@@ -223,7 +223,9 @@ pub fn declare_blocks(event: &mut BlocksEvent<'_>) {
                 values: FACINGS.iter().map(|s| (*s).to_owned()).collect(),
             },
         );
-        block.default_state.insert("count".to_owned(), "1".to_owned());
+        block
+            .default_state
+            .insert("count".to_owned(), "1".to_owned());
         block
             .default_state
             .insert("facing".to_owned(), "north".to_owned());
@@ -326,10 +328,7 @@ impl SurfaceRubbleClusterFeature {
             .iter()
             .map(|def| (def.block_id, r.block_key(def.block_id)))
             .collect();
-        let ground_blocks = GROUND_BLOCKS
-            .iter()
-            .map(|id| r.block_key(id))
-            .collect();
+        let ground_blocks = GROUND_BLOCKS.iter().map(|id| r.block_key(id)).collect();
         Self {
             rubble_blocks,
             ground_blocks,
@@ -664,7 +663,11 @@ pub fn register(r: &mut dyn Registrar) {
     add_surface_features(
         r,
         "pyrite_rubble_common",
-        &[&["minecraft:river", "minecraft:stony_shore"], HILL_BIOMES, MOUNTAIN_BIOMES],
+        &[
+            &["minecraft:river", "minecraft:stony_shore"],
+            HILL_BIOMES,
+            MOUNTAIN_BIOMES,
+        ],
         "civilization:pyrite_rubble_common",
     );
     // Horizon's data-pack biome modifier loader requires concrete biome IDs in a list (no `#tags`).
@@ -686,7 +689,12 @@ pub fn register(r: &mut dyn Registrar) {
     add_surface_features(
         r,
         "limestone_rubble_common",
-        &[LIMESTONE_BASE_BIOMES, FOREST_BIOMES, HILL_BIOMES, MOUNTAIN_BIOMES],
+        &[
+            LIMESTONE_BASE_BIOMES,
+            FOREST_BIOMES,
+            HILL_BIOMES,
+            MOUNTAIN_BIOMES,
+        ],
         "civilization:limestone_rubble_common",
     );
     add_surface_features(
@@ -709,7 +717,12 @@ pub fn register(r: &mut dyn Registrar) {
     add_surface_features(
         r,
         "basalt_rubble_rich",
-        &[BASALT_RICH_BASE_BIOMES, HILL_BIOMES, MOUNTAIN_BIOMES, TAIGA_BIOMES],
+        &[
+            BASALT_RICH_BASE_BIOMES,
+            HILL_BIOMES,
+            MOUNTAIN_BIOMES,
+            TAIGA_BIOMES,
+        ],
         "civilization:basalt_rubble_rich",
     );
     add_surface_features(

@@ -94,6 +94,59 @@ def bones():
         item(name, m.parts, 1.25)
 
 
+def fishing():
+    # A thin, double-ended point. The middle winding keeps the line centred.
+    m = mesh()
+    m.box(0, 0, 0, 7.5, 1.65, 1.4, 'pith')
+    for s in (-1, 1):
+        m.box(s*4.5, 0, 0, 1.5, 1.15, 1.1, 'pith')
+        m.box(s*5.9, 0, 0, 1.3, .65, .6, 'pearl')
+        m.box(s*1.1, 0, 0, .7, 2.2, 1.9, 'root')
+        m.box(s*.85, 2.1, 0, .6, 2.2, .65, 'fiber')
+    m.box(0, 0, 0, 1.5, 2.5, 2.1, 'fiber')
+    m.box(0, 3.4, 0, 2.25, .6, .65, 'fiber')
+    m.branch(0, -3.2, 0, 2.4, -22.5, 'root', .65)
+    item('fish_gorge', m.parts, 1.2)
+
+    m = mesh()
+    m.box(-2.6, 1, 0, 1.8, 8, 1.4, 'pearl')
+    m.box(-2.6, 4.8, 0, 2.4, 1.4, 1.6, 'shell')
+    m.box(-1.7, -3.6, 0, 3.6, 1.8, 1.45, 'shell')
+    m.box(.6, -4.1, 0, 2, 1.7, 1.35, 'pearl')
+    m.box(2.4, -3.4, 0, 1.8, 2.1, 1.3, 'shell')
+    m.box(3, -1.5, 0, 1.4, 2.3, 1.2, 'pearl')
+    m.branch(3, -.65, 0, 2.25, 22.5, 'pith', .95)
+    m.branch(1.3, .1, 0, 1.65, -45, 'pearl', .7)
+    item('shell_hook', m.parts, 1.25)
+
+    m = mesh()
+    x, y, _ = m.branch(-5, -6.5, 0, 11, -22.5, 'shaft', 1.15)
+    x, y, _ = m.branch(x, y, 0, 5.4, -45, 'shaved', .85)
+    for i in range(4):
+        m.branch(-4.65+i*.37, -5.7+i*.89, 0, .64, -22.5, 'fiber', 1.5)
+    m.box(x, y, 0, 1.45, 1.2, 1.2, 'root')
+    m.box(x, y-4.9, 0, .42, 9.8, .42, 'fiber')
+    m.box(x, 1, 0, 1.15, 1.85, 1.15, 'bark')
+    m.box(x, 1.85, 0, 1.15, .55, 1.15, 'pith')
+    m.box(x, -3.4, 0, .75, 2, .75, 'pearl')
+    m.box(x+1, -4.55, 0, 2.75, .8, .8, 'pearl')
+    m.branch(x+2, -4.25, 0, 1.9, 22.5, 'pith', .6)
+    item('primitive_fishing_rod', m.parts)
+
+    # The cast pole runs from the grip at the origin to the line at z = 1 block.
+    m = Mesh([], origin=(0, 0, 0))
+    m.box(0, 0, 4.5, 1.05, 1.05, 9, 'shaft')
+    m.box(0, 0, 12.5, .76, .76, 7, 'shaved')
+    for z in (1, 2, 3, 4):
+        m.box(0, 0, z, 1.31, 1.31, .75, 'fiber')
+    for z in (8.5, 9.35, 15.6):
+        m.box(0, 0, z, 1.17, 1.17, .7, 'root')
+    model('item/fishing_pole', m.parts)
+    m = Mesh([], origin=(0, 0, 0))
+    m.layers(-1.6, [(2.6, 1.7, 'bark'), (.8, 1.7, 'pith'), (.55, 1, 'root')])
+    model('item/fishing_float', m.parts)
+
+
 def materials():
     for name, shade, light in [('animal_fat', 'kernel', 'pith'), ('bitumen', 'soot', 'slate'),
                                ('resin', 'honey', 'gold'), ('resin_glue', 'toast', 'split'),
@@ -188,7 +241,21 @@ def basket():
     variants('gathering_basket', [('', 'gathering_basket', 0)])
 
 
+def hide_mat():
+    m = mesh(True)
+    for j in range(8):
+        m.box(0, .6, j*1.85-6.5, 14, 1.15, 1.8, 'husk')
+    m.box(0, 1.65, 0, 13, 1, 13, 'yam')
+    for s in (-1, 1):
+        m.box(6.6*s, 1.6, 0, 1.4, .94, 8, 'nut')
+        for i in range(4):
+            m.box(5.8*s, 2.2, i*3-4.5, 1.4, .32, .5, 'fiber')
+    m.box(0, 2.8, 5, 12, 1.4, 3.2, 'nut')
+    field('hide_mat', m)
+
+
 def camp():
+    hide_mat()
     m = mesh(True)
     for s in (-1, 1):
         m.box(0, .35, 4.4*s, 7, .65, .65, 'fiber')
@@ -277,6 +344,7 @@ if __name__ == '__main__':
     pelts()
     materials()
     bones()
+    fishing()
     kit()
     basket()
     camp()

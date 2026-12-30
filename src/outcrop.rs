@@ -453,7 +453,8 @@ impl StructurePiece for RubbleOutcropPiece {
                 if effective_dist <= core_r {
                     // Inner geological rock mound/ridge rooted below the surface.
                     let norm = (1.0 - (effective_dist / (core_r + 0.35))).clamp(0.0, 1.0);
-                    let raw_h = norm * (self.height as f32) + (((h >> 8) & 0x3) as f32 - 0.6) * 0.55;
+                    let raw_h =
+                        norm * (self.height as f32) + (((h >> 8) & 0x3) as f32 - 0.6) * 0.55;
                     let col_height = raw_h.round() as i32;
 
                     // Root foundation down 3 blocks so steep slopes never leave gaps.
@@ -464,8 +465,13 @@ impl StructurePiece for RubbleOutcropPiece {
                             continue;
                         }
                         let is_top = y == top_y;
-                        let block_state =
-                            self.pick_outcrop_block(context, h ^ ((y as u64).wrapping_mul(131)), is_top, dist_sq, core_r_sq);
+                        let block_state = self.pick_outcrop_block(
+                            context,
+                            h ^ ((y as u64).wrapping_mul(131)),
+                            is_top,
+                            dist_sq,
+                            core_r_sq,
+                        );
                         context.set_block([x, y, z], block_state);
                     }
 
@@ -489,7 +495,9 @@ impl StructurePiece for RubbleOutcropPiece {
                     // Outer talus apron: occasional surface rock patch + generous rubble piles.
                     let apron_roll = (h >> 20) % 100;
                     let surface_y = ground_y - 1;
-                    if apron_roll < 36 && surface_y >= chunk_box.min[1] && surface_y <= chunk_box.max[1]
+                    if apron_roll < 36
+                        && surface_y >= chunk_box.min[1]
+                        && surface_y <= chunk_box.max[1]
                     {
                         let patch = if apron_roll < 10 && self.rock != RockKind::Flint {
                             core_state
@@ -499,7 +507,11 @@ impl StructurePiece for RubbleOutcropPiece {
                         context.set_block([x, surface_y, z], patch);
                     }
 
-                    let rubble_chance = if effective_dist <= core_r + 1.5 { 68 } else { 36 };
+                    let rubble_chance = if effective_dist <= core_r + 1.5 {
+                        68
+                    } else {
+                        36
+                    };
                     let rubble_roll = (h >> 28) % 100;
                     let pos = [x, ground_y, z];
                     if ground_y >= chunk_box.min[1]

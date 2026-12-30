@@ -263,7 +263,9 @@ pub(super) fn draw(
         ([1., 0.24, 0.5], 62.0_f32)
     } else {
         stage.stone(player.stone.as_ref().unwrap(), step, t);
-        ([0.5, 0.19, 0.5], 73.)
+        // Center the full swing between the base (-0.21) and the top of
+        // the raised hammer (0.924), including when the timing strip is up.
+        ([0.5, 0.36, 0.5], 73.)
     };
     // Keep the near corners above the timing strip even with the long
     // side turned towards the camera or the view tilted down.
@@ -272,6 +274,7 @@ pub(super) fn draw(
     let (pitch, flat) = player.pitch.to_radians().sin_cos();
     let depth = sin.abs() * if fire { 1.15 } else { 0.65 } + cos.abs() * 0.62;
     let low = (center[1] + 0.21) * flat + depth * pitch;
+    let scale = scale * (height / 126.).min(w / 330.);
     let scale = scale.min((viewport * 0.5 - 2.) / low);
     let view = SceneView::new(center, player.yaw, player.pitch, scale);
     if let Err(err) = p.d.draw_scene_with_quads(

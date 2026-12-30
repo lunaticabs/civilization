@@ -175,6 +175,15 @@ const TOOL_SPECS: &[ToolSpec] = &[
     },
     // Hafted spears (head + stick + fiber_cord).
     ToolSpec {
+        id: crate::wildlife::hunt::HARPOON,
+        template: "minecraft:wooden_sword",
+        max_damage: 48,
+        attack_damage: 3.0,
+        attack_speed: -2.6,
+        axe_speed: None,
+        cutting_speed: None,
+    },
+    ToolSpec {
         id: "civilization:flint_spear",
         template: "minecraft:wooden_sword",
         max_damage: 40,
@@ -327,6 +336,7 @@ fn melee_balances_the_displayed_hit_including_base_damage() {
         ("flint_crude_axe", 3.6),
         ("basalt_crude_axe", 3.6),
         ("obsidian_crude_axe", 4.0),
+        ("bone_harpoon", 3.2),
         ("flint_spear", 4.0),
         ("obsidian_spear", 4.8),
     ] {
@@ -402,7 +412,8 @@ pub fn on_prepare_item_craft(
     let bare = event.name.strip_prefix("minecraft:").unwrap_or(event.name);
     let cooking_station = matches!(bare, "campfire" | "soul_campfire" | "furnace" | "smoker");
     let torch = matches!(bare, "torch" | "soul_torch");
-    if !torch && !cooking_station && !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
+    let rod = bare == "fishing_rod";
+    if !torch && !cooking_station && !rod && !DISABLED_WOODEN_TOOL_RECIPES.contains(&bare) {
         return None;
     }
 
@@ -413,6 +424,8 @@ pub fn on_prepare_item_craft(
             host,
             tr(if torch {
                 "action.civilization.craft_torch"
+            } else if rod {
+                "action.civilization.fish.vanilla"
             } else if cooking_station {
                 "action.civilization.craft_hearth"
             } else {

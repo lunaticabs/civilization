@@ -6,7 +6,7 @@
       "conditions": {
         "items": [
           {
-            "items": "civilization:bone"
+            "items": "#civilization:bone_or_antler"
           }
         ]
       }

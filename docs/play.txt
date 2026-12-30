@@ -1,9 +1,9 @@
 Civilization · 史前生存
-Minecraft Java 版 26.4.1 / Horizon nightly-2026-12-25-0342a42
+Minecraft Java 版 26.4.1 / Horizon nightly-2026-12-29-fbf1ec3
 
-Civilization 0.1.0 · Alpha · 作者 lunaticabs
+Civilization 0.2.0 · Alpha · 作者 lunaticabs
 这是测试版，目前只完成了旧石器时代的大部分内容，后续时代尚未开放。
-上架后可按下列步骤从 Horizon 安装单个模组。
+在 Horizon 启动器中安装前，请确认版本列表已提供 0.2.0。
 
 1. 在 Horizon 左栏点「＋」，新建一个 Horizon 实例，选择上面的游戏版本。也可以选已有的兼容实例。
 2. 选中该实例，在顶部「模组」里选择 Horizon 来源和「模组」类别。搜索 Civilization，核对作者 lunaticabs 后点安装。
@@ -20,11 +20,11 @@ Civilization 0.1.0 · Alpha · 作者 lunaticabs
 拿着燧石潜行右击硬地，空手右击石核选型。用锤石试敲，等指针进入绿区再点击。
 
 Civilization · Prehistoric Survival
-Minecraft Java Edition 26.4.1 / Horizon nightly-2026-12-25-0342a42
+Minecraft Java Edition 26.4.1 / Horizon nightly-2026-12-29-fbf1ec3
 
-Civilization 0.1.0 · Alpha · by lunaticabs
+Civilization 0.2.0 · Alpha · by lunaticabs
 This test release covers most of the Paleolithic era. Later eras are not yet playable.
-Once the standalone mod is listed, install it through Horizon.
+Check that Horizon lists version 0.2.0 before installing.
 
 1. Select a compatible Horizon instance or use the + button in the sidebar to create one with the version above.
 2. Open Mods, select Horizon as the source, and search for Civilization in the mods category. Check that the author is lunaticabs, then install it.

@@ -7,16 +7,17 @@ use mod_api::{ClientHost, DrawContext, Identifier, ItemKey, ItemStack, ScreenVie
 use std::sync::Mutex;
 
 mod demo;
+mod discoveries;
 mod field;
+mod grid;
 #[cfg(test)]
 mod progression_tests;
 mod transfer;
 mod tree;
-pub(crate) use demo::{drag, release, submit_preview};
+pub(crate) use demo::submit_preview;
 pub(crate) use transfer::frame;
 mod search;
 pub(crate) use search::{preedit, typed};
-const ROWS: usize = 7;
 type Rect = [f32; 4];
 #[derive(Clone, Copy)]
 enum Action {
@@ -28,13 +29,18 @@ enum Action {
     Tab(Tab),
     Guide(usize),
     Answer,
+    Overview,
+    Zoom(i8),
+    ExpandMap,
+    ShowAllLinks(bool),
     Node(Skill),
-    Chapter(usize),
+    Trace(usize),
     Search,
+    ClearSearch,
     Select(usize),
     Mode(bool),
     Turn(isize),
-    List(isize),
+    StepField(isize),
     Back,
     Link(usize, usize, usize),
 }
@@ -52,6 +58,7 @@ struct Location {
     guide: usize,
     expanded: bool,
     text_page: usize,
+    overview: bool,
     node: Option<Skill>,
     route: usize,
 }
@@ -60,6 +67,8 @@ struct Journal {
     book: Book,
     synced: bool,
     guides: Vec<Guide>,
+    tree: tree::Tree,
+    map: tree::Map,
     recent: std::collections::BTreeSet<usize>,
     nav: Location,
     text_pages: usize,
@@ -68,11 +77,10 @@ struct Journal {
     player: Option<demo::Player>,
     pending: Option<transfer::Request>,
     error: Option<&'static str>,
-    chapter: Option<usize>,
+    grid: grid::Grid,
     search: search::Search,
     typing: bool,
     selected: Option<usize>,
-    page: usize,
     uses: bool,
     method: usize,
     alternatives: [usize; 4],
@@ -106,6 +114,7 @@ pub(super) fn sync(book: Book, first: bool) -> Vec<Skill> {
 impl Journal {
     fn sync(&mut self, book: Book, first: bool) -> Vec<Skill> {
         let old = self.guides.get(self.nav.guide).copied();
+        let route = self.routes().get(self.nav.route).map(|&i| self.guides[i]);
         // Suppress a wall of "new" marks on login. Afterwards only changes
         // since this session's previous snapshot get a margin mark.
         if self.synced {
@@ -116,15 +125,19 @@ impl Journal {
             }
         }
         let guides = book.guides();
+        let tree = tree::Tree::new(&guides);
         // Opening the journal can build guides before the login snapshot arrives.
         // A first-find event is a live change even if it arrived before login.
         let discoveries = if self.synced || first {
-            self.discoveries(&guides)
+            self.tree.discoveries(&tree)
         } else {
             Vec::new()
         };
         self.synced = true;
         self.guides = guides;
+        self.map.cancel();
+        self.grid.cancel();
+        self.tree = tree;
         self.book = book;
         self.hits.clear();
         self.history.clear();
@@ -135,8 +148,18 @@ impl Journal {
             self.nav.guide = self.guides.iter().position(|g| !g.done).unwrap_or(0);
             self.nav.text_page = 0;
         }
-        if self.nav.tab == Tab::Tree && !self.guides.iter().any(|g| g.skill == self.nav.node) {
-            self.nav.node = self.first_node();
+        if self.nav.tab == Tab::Tree {
+            if self.routes().is_empty() {
+                self.nav.node = self.first_node();
+            }
+            self.nav.route = self
+                .routes()
+                .iter()
+                .position(|&i| {
+                    let g = self.guides[i];
+                    route.is_some_and(|r| (r.method, r.topic) == (g.method, g.topic))
+                })
+                .unwrap_or(0);
         }
         if self.open && self.selected.is_none_or(|i| !self.visible_item(i)) {
             self.filter();
@@ -154,6 +177,8 @@ pub(crate) fn close() {
         s.open = false;
         s.pending = None;
         s.player = None;
+        s.map.cancel();
+        s.grid.cancel();
         s.blur();
         s.hits.clear()
     })
@@ -201,8 +226,7 @@ impl Journal {
             .iter()
             .enumerate()
             .filter(|(i, e)| {
-                self.chapter.is_none_or(|c| e.chapter == c)
-                    && self.visible_item(*i)
+                self.visible_item(*i)
                     && (query.is_empty()
                         || e.name.contains(&query)
                         || self.names[*i].to_lowercase().contains(&query)
@@ -221,7 +245,9 @@ impl Journal {
             .collect()
     }
     fn select(&mut self, idx: Option<usize>, uses: bool) {
-        self.selected = idx.filter(|&i| self.visible_item(i));
+        let selected = idx.filter(|&i| self.visible_item(i));
+        self.grid.reveal |= self.selected != selected;
+        self.selected = selected;
         if self.nav.tab == Tab::Mine
             && let Some(i) = self.selected
         {
@@ -264,16 +290,17 @@ impl Journal {
         self.select(Some(i), false)
     }
     fn filter(&mut self) {
-        self.page = 0;
+        self.grid = grid::Grid::default();
         self.history.clear();
         self.select(self.visible().first().copied(), false);
     }
     fn show(&mut self) {
         self.open = true;
         self.nav = Location::default();
+        self.map = tree::Map::default();
         self.debug = debug_enabled();
         self.guides = self.book.guides();
-        self.chapter = None;
+        self.tree = tree::Tree::new(&self.guides);
         self.search.clear();
         self.blur();
         self.filter();
@@ -291,6 +318,8 @@ impl Journal {
     }
     fn apply(&mut self, a: Action, right: bool) {
         self.blur();
+        self.map.cancel();
+        self.grid.cancel();
         self.error = None;
         self.pending = None;
         match a {
@@ -327,28 +356,34 @@ impl Journal {
                     tab,
                     ..Location::default()
                 };
-                self.chapter = None;
                 self.search.clear();
                 self.filter();
                 self.nav.guide = self.guides.iter().position(|g| !g.done).unwrap_or(0);
                 if tab == Tab::Tree {
+                    self.nav.overview = true;
                     self.nav.node = self.first_node();
                 }
             }
+            Action::Overview => {
+                self.history.clear();
+                self.nav.overview = true;
+            }
+            Action::ExpandMap => self.map.expand(self.nav.node),
+            Action::Zoom(0) => self.map.reset(),
+            Action::Zoom(step) => self.map.zoom_at(self.map.center(), step as f32),
+            Action::ShowAllLinks(show) => self.map.all_links = show,
             Action::Guide(i) => self.read_guide(i),
             Action::Answer => {
                 self.nav.expanded = !self.nav.expanded;
                 self.nav.text_page = 0;
             }
+            Action::Node(node) if !self.tree.known(node) => {}
             Action::Node(node) => {
+                self.nav.overview = false;
                 self.nav.node = Some(node);
                 self.nav.route = 0;
             }
-            Action::Chapter(c) => {
-                self.chapter = (self.chapter != Some(c)).then_some(c);
-                self.search.clear();
-                self.filter()
-            }
+            Action::Trace(i) => self.trace(i),
             Action::Search => {
                 self.typing = true;
                 if right {
@@ -356,22 +391,22 @@ impl Journal {
                     self.filter()
                 }
             }
+            Action::ClearSearch => {
+                self.search.clear();
+                self.filter();
+            }
             Action::Select(i) => self.jump(i),
             Action::Mode(uses) => self.select(self.selected, uses),
             Action::Turn(d) => self.turn(d),
-            Action::List(d) if self.in_field() => self.step_field(d),
-            Action::List(d) => {
-                let items = self.visible();
-                let count = items.len().div_ceil(ROWS).max(1);
-                self.page = (self.page as isize + d).rem_euclid(count as isize) as usize;
-                self.select(items.get(self.page * ROWS).copied(), false)
-            }
+            Action::StepField(d) => self.step_field(d),
             Action::Back => {
                 if let Some((nav, i, uses, n)) = self.history.pop() {
                     self.nav = nav;
                     self.select(i, uses);
                     self.method = n;
                     self.match_input()
+                } else if self.nav.tab == Tab::Tree {
+                    self.nav.overview = true;
                 }
             }
             Action::Link(i, slot, count) => {
@@ -445,7 +480,6 @@ pub(crate) fn key(
             s.show();
             if let Some(i) = hover {
                 s.select(Some(i), key == "u");
-                s.page = s.visible().iter().position(|v| *v == i).unwrap_or(0) / ROWS
             }
             return true;
         }
@@ -459,14 +493,25 @@ pub(crate) fn key(
             s.edit_key(h, key, modifiers);
             return true;
         }
+        if s.on_map() && s.map_key(key, screen.mouse, repeat) {
+            return true;
+        }
+        if !s.in_field() && s.grid.key(key) {
+            return true;
+        }
         if !repeat {
             match key {
                 "j" | "escape" | "e" => s.apply(Action::Close, false),
                 "right" => s.turn(1),
                 "left" => s.turn(-1),
-                "up" => s.apply(Action::List(-1), false),
-                "down" => s.apply(Action::List(1), false),
+                "up" => s.apply(Action::StepField(-1), false),
+                "down" => s.apply(Action::StepField(1), false),
                 "backspace" => s.apply(Action::Back, false),
+                "enter" if s.nav.tab == Tab::Tree => {
+                    if let Some(&i) = s.routes().get(s.nav.route) {
+                        s.apply(Action::Guide(i), false);
+                    }
+                }
                 "r" | "u" if !s.in_field() => s.select(s.selected, key == "u"),
                 _ => {}
             }
@@ -480,6 +525,13 @@ pub(crate) fn click(h: &dyn ClientHost, screen: &ScreenView, button: i32, modifi
     }
     with(|s| {
         let was = s.open;
+        if s.on_map() && button == 0 && s.map.press(screen.mouse) {
+            return true;
+        }
+        if was && button == 0 && s.player.is_none() && !s.in_field() && s.grid.press(screen.mouse) {
+            s.blur();
+            return true;
+        }
         if let Some(&(_, a)) = s
             .hits
             .iter()
@@ -498,18 +550,60 @@ pub(crate) fn click(h: &dyn ClientHost, screen: &ScreenView, button: i32, modifi
         was || s.open
     })
 }
+pub(crate) fn drag(button: i32, mouse: [f32; 2], delta: [f32; 2]) -> bool {
+    with(|s| {
+        if button == 0 {
+            if let Some(player) = &mut s.player {
+                player.drag(delta);
+            } else if s.on_map() {
+                s.map.drag(mouse);
+            } else if s.open && !s.in_field() {
+                s.grid.drag(mouse);
+            }
+        }
+        s.open
+    })
+}
+pub(crate) fn release(button: i32, mouse: [f32; 2]) -> bool {
+    with(|s| {
+        if button == 0 {
+            if let Some(player) = &mut s.player {
+                player.release();
+            } else if s.open && !s.in_field() {
+                s.grid.drag(mouse);
+                s.grid.cancel();
+            } else if s.on_map()
+                && let Some(node) = s.map.release(&s.tree, mouse)
+            {
+                s.apply(Action::Node(node), false);
+            }
+        }
+        s.open
+    })
+}
 pub(crate) fn scroll(screen: &ScreenView, amount: f64) -> bool {
     if !active(screen) {
         return false;
     }
     with(|s| {
         if s.open && s.player.is_none() && amount != 0. {
+            if s.on_map() {
+                s.map.zoom_at(screen.mouse, amount as f32);
+                return true;
+            }
+            if !s.in_field() && inside(s.grid.bounds, screen.mouse) {
+                s.grid.scroll(-amount as f32);
+                return true;
+            }
             let step = if amount > 0. { -1 } else { 1 };
-            if s.hits.iter().any(|(r, a)| {
-                matches!(a, Action::Select(_) | Action::List(_) | Action::Guide(_))
-                    && inside(*r, screen.mouse)
-            }) {
-                s.apply(Action::List(step), false)
+            if s.in_field()
+                && s.hits.iter().any(|(r, a)| {
+                    (matches!(a, Action::Node(_))
+                        || (s.nav.tab == Tab::Clues && matches!(a, Action::Guide(_))))
+                        && inside(*r, screen.mouse)
+                })
+            {
+                s.apply(Action::StepField(step), false)
             } else {
                 s.turn(step)
             }
@@ -584,10 +678,13 @@ impl Page<'_> {
         }
         lines
     }
-    fn paragraph(&mut self, [x, y, w, h]: Rect, s: &str) {
-        for (row, line) in self.wrap(s, w).iter().take((h / 10.) as usize).enumerate() {
-            self.text(x, y + row as f32 * 10., line, INK);
+    fn paragraph(&mut self, [x, y, w, h]: Rect, s: &str) -> f32 {
+        let mut bottom = y;
+        for line in self.wrap(s, w).iter().take((h / 10.) as usize) {
+            self.text(x, bottom, line, INK);
+            bottom += 10.;
         }
+        bottom
     }
     fn button(&mut self, r: Rect, label: &str, a: Action, selected: bool) {
         let over = inside(r, self.mouse);
@@ -604,19 +701,12 @@ impl Page<'_> {
         self.middle(r, label, if selected || over { LIGHT } else { INK });
         self.hits.push((r, a))
     }
-    fn arrows(&mut self, x: f32, y: f32, w: f32, i: usize, n: usize, list: bool) {
+    fn arrows(&mut self, x: f32, y: f32, w: f32, i: usize, n: usize) {
         if n < 2 {
             return;
         }
-        let action = |step| {
-            if list {
-                Action::List(step)
-            } else {
-                Action::Turn(step)
-            }
-        };
-        self.button([x, y, 15., 13.], "<", action(-1), false);
-        self.button([x + w - 15., y, 15., 13.], ">", action(1), false);
+        self.button([x, y, 15., 13.], "<", Action::Turn(-1), false);
+        self.button([x + w - 15., y, 15., 13.], ">", Action::Turn(1), false);
         self.middle([x + 15., y, w - 30., 13.], &format!("{}/{n}", i + 1), INK);
     }
 }
@@ -639,57 +729,22 @@ pub(crate) fn draw(h: &dyn ClientHost, screen: &ScreenView, d: &mut dyn DrawCont
             page.button(r, &label, Action::Open, true);
         } else {
             s.prepare(h);
-            let w = (width - 12.).min(380.);
-            let x = ((width - w) / 2.).floor();
-            let y = ((height - 224.) / 2.).floor();
             page.d.fill([0., 0., width, height], 0xcf100f10);
-            s.draw(h, &mut page, x, y, w, screen.id == "inventory");
+            s.draw(h, &mut page, [width, height], screen.id == "inventory");
         }
         s.hits = page.hits;
     });
 }
 impl Journal {
-    fn ingredient(
-        &self,
-        p: &mut Page,
-        tip: &mut Option<String>,
-        [x, y]: [f32; 2],
-        g: &Slot,
-        slot: Option<usize>,
-        count: u32,
-    ) {
-        let idx = slot.map_or(0, |s| self.alternatives[s] % g.ids.len());
-        let Some(k) = index(&g.ids[idx]) else { return };
-        let r = [x, y, 22., 22.];
-        let hot = inside(r, p.mouse);
-        if hot {
-            *tip = Some(self.names[k].clone());
-        }
-        p.d.fill(r, if hot { 0xffd2ac70 } else { 0xffebd5a5 });
-        if let Some(key) = self.icons[k] {
-            p.d.item(key, [x + 2., y + 2.], 17.);
-        }
-        if count > 1 {
-            p.d.text(&count.to_string(), [x + 15., y + 13.], 0xffffffff, true);
-        }
-        let choices = g.ids.iter().filter(|id| self.can_link(id)).count();
-        if choices > 1 {
-            p.text(x + 16., y, "+", GREEN);
-        }
-        p.hits
-            .push((r, Action::Link(k, slot.unwrap_or(0), choices)));
-    }
-
-    fn draw(&mut self, h: &dyn ClientHost, p: &mut Page, x: f32, y: f32, w: f32, inventory: bool) {
+    fn draw(&mut self, h: &dyn ClientHost, p: &mut Page, [sw, sh]: [f32; 2], inventory: bool) {
+        let window = [6., 6., sw - 12., sh - 12.];
+        let [x, y, w, height] = window;
         let t = |key: &str| tr(h, key);
-        let left = (w * 0.34).floor();
-        let a = x + left + 10.;
-        let right = w - left - 19.;
-        p.d.fill([x - 3., y - 3., w + 6., 230.], 0xff231b15);
-        p.d.fill([x, y, w, 224.], PAPER);
+        p.d.fill([x - 3., y - 3., w + 6., height + 6.], 0xff231b15);
+        p.d.fill([x, y, w, height], PAPER);
         p.d.fill([x, y, w, 23.], DARK);
         if let Some(player) = &mut self.player {
-            player.draw(h, p, x, y, w);
+            player.draw(h, p, window);
             return;
         }
         p.d.fill([x + 8., y - 2., 5., 26.], 0xffbc5430);
@@ -723,291 +778,15 @@ impl Journal {
         }
         p.button([x + w - 22., y + 4., 17., 15.], "X", Action::Close, false);
         match self.nav.tab {
-            Tab::Tree => return self.draw_tree(h, p, x, y, w),
-            Tab::Clues => return self.draw_clues(h, p, x, y, w, inventory),
-            _ => {}
-        }
-        p.d.fill([x, y + 23., left, 201.], 0xfff2dcae);
-        p.d.fill([x + left, y + 23., 2., 199.], 0xffbd9561);
-        let chapters: Vec<_> = CHAPTERS
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| {
-                self.nav.tab == Tab::All
-                    || entries()
-                        .iter()
-                        .any(|e| e.chapter == *i && self.book.has(&e.id))
-            })
-            .collect();
-        if chapters.is_empty() {
-            p.middle([x + 4., y + 27., w - 8., 15.], &t("opening"), MUTED);
-        }
-        let tab = ((w - 8.) / chapters.len().max(1) as f32).floor();
-        for (n, (i, (key, _))) in chapters.into_iter().enumerate() {
-            p.button(
-                [x + 4. + n as f32 * tab, y + 27., tab - 1., 15.],
-                &t(key),
-                Action::Chapter(i),
-                self.chapter == Some(i),
-            )
-        }
-        self.search
-            .draw(h, p, [x + 5., y + 46., left - 10., 17.], self.typing);
-        let items = self.visible();
-        let count = items.len().div_ceil(ROWS);
-        let mut tip = None;
-        for (r, &i) in items.iter().skip(ROWS * self.page).take(ROWS).enumerate() {
-            let row = [x + 5., y + 66. + 19. * r as f32, left - 10., 18.];
-            let hot = inside(row, p.mouse);
-            let sel = Some(i) == self.selected;
-            p.hits.push((row, Action::Select(i)));
-            if hot || sel {
-                p.d.fill(row, if hot { RUST } else { GREEN })
+            Tab::Tree if self.nav.overview => {
+                self.draw_overview(h, p, [x, y + 23., w, height - 23.])
             }
-            let rank = self.rank(i);
-            let marker = match rank {
-                "master" => 0xffd99529,
-                "seen" => 0xff499175,
-                _ => 0xffbda580,
-            };
-            p.d.fill([row[0], row[1] + 3., 2., 12.], marker);
-            if let Some(k) = self.icons[i] {
-                p.d.item(k, [x + 9., row[1] + 1.], 16.);
-            }
-            let fresh = self.nav.tab == Tab::Mine && self.recent.contains(&i);
-            if fresh {
-                p.text(
-                    x + left - 15.,
-                    row[1] + 6.,
-                    "*",
-                    if hot || sel { LIGHT } else { RUST },
-                );
-            }
-            let name = p.fit(&self.names[i], left - if fresh { 45. } else { 35. });
-            p.text(
-                x + 28.,
-                row[1] + 5.,
-                &name,
-                if sel || hot { LIGHT } else { INK },
-            );
-            if hot {
-                tip = Some(self.names[i].clone())
-            }
-        }
-        if items.is_empty() {
-            p.middle(
-                [x + 4., y + 86., left - 8., 16.],
-                &t(if self.search.value().is_empty() {
-                    "empty"
-                } else {
-                    "nothing"
-                }),
-                MUTED,
-            )
-        }
-        p.arrows(x + 6., y + 203., left - 12., self.page, count, true);
-        let Some(i) = self.selected else {
-            let empty = self.search.value().is_empty() && self.chapter.is_none();
-            p.text(
-                a,
-                y + 60.,
-                &t(if empty { "intro" } else { "nothing" }),
-                RUST,
-            );
-            p.paragraph(
-                [a, y + 85., right, 72.],
-                &t(if empty { "first" } else { "more" }),
-            );
-            if let Some(n) = self.guides.iter().position(|g| !g.done) {
-                p.button(
-                    [a, y + 171., 105., 18.],
-                    &t("clues"),
-                    Action::Guide(n),
-                    true,
-                );
-            }
-            return;
-        };
-        let entry = &entries()[i];
-        if let Some(k) = self.icons[i] {
-            p.d.item(k, [a, y + 47.], 23.);
-        }
-        let title = p.fit(
-            &self.names[i],
-            right - if self.history.is_empty() { 27. } else { 73. },
-        );
-        p.text(a + 27., y + 49., &title, INK);
-        p.text(a + 27., y + 60., &t(self.rank(i)), GREEN);
-        if !self.history.is_empty() {
-            p.button(
-                [a + right - 38., y + 49., 38., 15.],
-                &t("back"),
-                Action::Back,
-                false,
-            )
-        }
-        let links = self.lessons();
-        p.paragraph(
-            [a, y + 74., right, if links.is_empty() { 40. } else { 20. }],
-            &t(&format!("note.{}", entry.name)),
-        );
-        let link_space = links.len() < 3;
-        let span = (right / links.len().max(3) as f32).floor();
-        for (n, lesson) in links.into_iter().enumerate() {
-            let dx = a + span * n as f32;
-            let r = [dx, y + 96., span, 16.];
-            let color = if inside(r, p.mouse) { RUST } else { GREEN };
-            let label = p.fit(&t(lesson.title()), span - 10.);
-            p.text(dx, y + 100., ">", color);
-            p.text(dx + 8., y + 100., &label, color);
-            p.d.fill([dx + 8., y + 109., p.d.text_width(&label), 1.], color);
-            p.hits.push((r, Action::Demo(lesson)));
-            if inside(r, p.mouse) {
-                tip = Some(t("demo"));
-            }
-        }
-        let pages = self.choices();
-        for (j, key) in ["origin", "uses"].iter().enumerate() {
-            if methods()
-                .iter()
-                .any(|m| m.related(&entry.id, j == 1) && self.visible_method(m))
-            {
-                p.button(
-                    [a + 44. * j as f32, y + 115., 42., 14.],
-                    &t(key),
-                    Action::Mode(j == 1),
-                    self.uses == (j == 1),
-                )
-            }
-        }
-        p.arrows(
-            a + right - 77.,
-            y + 115.,
-            77.,
-            self.method,
-            pages.len(),
-            false,
-        );
-        if let Some(m) = pages.get(self.method) {
-            let action = t(m.action).replace("%s", &m.amount.to_string());
-            let description = t(&format!("do.{}", m.action));
-            if m.crafting() {
-                p.text(a, y + 135., &action, RUST);
-                for (n, cell) in m.grid().into_iter().enumerate() {
-                    let dx = a + (n % 2) as f32 * 24.;
-                    let dy = y + 150. + (n / 2) as f32 * 24.;
-                    if let Some((slot, count)) = cell {
-                        self.ingredient(p, &mut tip, [dx, dy], &m.inputs[slot], Some(slot), count);
-                    } else {
-                        p.d.fill([dx, dy, 22., 22.], 0xfff3dfb3);
-                    }
-                }
-                p.text(a + 50., y + 169., "->", RUST);
-                let out = &m.outputs[0];
-                self.ingredient(p, &mut tip, [a + 65., y + 162.], out, None, out.count);
-                p.paragraph([a + 95., y + 150., right - 95., 50.], &description);
-            } else {
-                let mut cursor = a;
-                for (out, slots) in [(false, &m.inputs), (true, &m.outputs)] {
-                    if out {
-                        p.text(cursor + 2., y + 141., "->", RUST);
-                        cursor += 18.;
-                    }
-                    for (slot, g) in slots.iter().enumerate() {
-                        self.ingredient(
-                            p,
-                            &mut tip,
-                            [cursor, y + 132.],
-                            g,
-                            (!out).then_some(slot),
-                            g.count,
-                        );
-                        cursor += 26.;
-                    }
-                }
-                p.text(a, y + 157., &action, RUST);
-                p.paragraph([a, y + 169., right, 40.], &description);
-            }
-            let mut width = right;
-            if inventory
-                && m.crafting()
-                && let Some(menu) = h.screen_menu()
-            {
-                let r = [a + right - 19., y + 202., 19., 18.];
-                p.button(r, "+", Action::Fill(menu), true);
-                if inside(r, p.mouse) {
-                    tip = Some(t("fill"));
-                }
-                width -= 23.;
-            }
-            let help = p.fit(&t(self.error.unwrap_or("help")), width);
-            p.text(
-                a,
-                y + 211.,
-                &help,
-                if self.error.is_some() { RUST } else { MUTED },
-            );
-        }
-        if pages.is_empty() {
-            self.draw_related(h, p, [a, y + 118., right, 99.], &entry.id);
-        } else if link_space
-            && let Some(n) = self
-                .guides
-                .iter()
-                .position(|g| !g.done && g.related(&entry.id))
-            && self.nav.tab != Tab::All
-        {
-            p.button(
-                [a + right - span, y + 95., span, 16.],
-                &t("clues"),
-                Action::Guide(n),
-                false,
-            );
-        }
-        if let Some(label) = tip {
-            let w = p.d.text_width(&label) + 10.;
-            let x = (p.mouse[0] + 8.).min(p.d.size()[0] - w);
-            let y = (p.mouse[1] - 17.).max(0.);
-            p.d.fill([x, y, w, 14.], DARK);
-            p.text(x + 5., y + 3., &label, LIGHT);
+            Tab::Tree => self.draw_tree(h, p, window),
+            Tab::Clues => self.draw_clues(h, p, window, inventory),
+            Tab::Mine | Tab::All => self.draw_discoveries(h, p, window, inventory),
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn reading_does_not_grant_items_or_mastery() {
-        let mut j = Journal::default();
-        j.show();
-        assert!(j.visible().is_empty());
-        j.debug = true;
-        j.apply(Action::Tab(Tab::All), false);
-        assert_eq!(j.visible().len(), entries().len());
-        let axe = index("civilization:flint_axe_head").unwrap();
-        j.jump(axe);
-        assert_eq!(j.rank(axe), "unknown");
-        assert!(j.book.records.is_empty());
-    }
-    #[test]
-    fn navigation_returns_to_the_same_hearth_method() {
-        let mut j = Journal::test_catalog();
-        let fire = index("civilization:hearth").unwrap();
-        j.select(Some(fire), true);
-        j.turn(4);
-        j.jump(index("civilization:griddle").unwrap());
-        j.apply(Action::Back, false);
-        assert_eq!((j.selected, j.uses, j.method), (Some(fire), true, 4));
-    }
-    #[test]
-    fn uses_show_the_selected_tool_and_offer_other_tools() {
-        let mut j = Journal::test_catalog();
-        j.select(index("civilization:quartzite_pebble"), true);
-        assert_eq!(j.alternatives[1], 1);
-        j.apply(Action::Link(0, 1, 2), true);
-        assert_eq!(j.alternatives[1], 0);
-        j.turn(1);
-        assert_eq!(j.alternatives[1], 1);
-    }
-}
+mod tests;

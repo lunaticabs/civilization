@@ -16,26 +16,57 @@ const STICK: &str = "minecraft:stick";
 pub(super) enum Skill {
     Stone,
     Cord,
+    Carve,
     Haft,
+    Hearth,
     Fire,
     Keep,
     Cook,
+    Light,
     Hunt,
+    Butcher,
+    Fish,
     Bind,
     Gear,
+    Sew,
 }
 impl Skill {
+    // Index order only. A skill's position is never evidence for a connection.
+    pub const ALL: [Self; 15] = [
+        Self::Stone,
+        Self::Cord,
+        Self::Carve,
+        Self::Haft,
+        Self::Hearth,
+        Self::Fire,
+        Self::Keep,
+        Self::Cook,
+        Self::Light,
+        Self::Hunt,
+        Self::Butcher,
+        Self::Fish,
+        Self::Bind,
+        Self::Gear,
+        Self::Sew,
+    ];
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Stone => "skill.stone",
             Self::Cord => "skill.cord",
+            Self::Carve => "skill.carve",
             Self::Haft => "skill.haft",
+            Self::Hearth => "skill.hearth",
             Self::Fire => "skill.fire",
             Self::Keep => "skill.keep",
             Self::Cook => "skill.cook",
+            Self::Light => "skill.light",
             Self::Hunt => "skill.hunt",
+            Self::Butcher => "skill.butcher",
+            Self::Fish => "skill.fish",
             Self::Bind => "skill.bind",
             Self::Gear => "skill.gear",
+            Self::Sew => "skill.sew",
         }
     }
 }
@@ -66,6 +97,56 @@ impl Guide {
             }
             _ => false,
         }
+    }
+
+    /// What this proven method can contribute to another visible method.
+    /// Only match a real input, except for field steps between recipes
+    /// (cutting grass, driving the drill, lighting and using a hearth).
+    pub fn contributes_to(self, next: Guide) -> Option<&'static str> {
+        use Skill::*;
+        if !self.done {
+            return None;
+        }
+        let output = self.recipe().map(|m| m.outputs[0].ids[0].as_str());
+        let supplies =
+            || output.is_some_and(|id| next.recipe().is_some_and(|m| m.related(id, true)));
+        Some(match (self.skill?, next.skill?) {
+            (Stone, Cord) if output.is_some_and(|id| tools::FLAKE_IDS.contains(&id)) => "cut_grass",
+            (Stone, Carve) if supplies() => "cut_wood",
+            (Stone, Haft) if supplies() => "head",
+            (Carve, Haft | Bind) if supplies() => "handle",
+            (Carve, Hunt | Fish | Light) if supplies() => "stick",
+            (Cord, Haft) if supplies() => "tie",
+            (Cord, Fire) if next.topic == "drill" => "spin",
+            (Cord, Hunt) if next.topic == "snare" => "snare",
+            (Cord, Hunt) if supplies() => "tackle",
+            (Cord, Fish) if supplies() => "line",
+            (Cord, Gear) if next.topic == "shelter" => "frame",
+            (Cord, Gear) if matches!(next.topic, "sleep" | "hide_mat") => "mat",
+            (Cord, Gear) if supplies() => "weave",
+            (Cord, Light) if supplies() => "bundle",
+            (Hearth, Fire) => "fuel",
+            (Fire, Keep) => "ember",
+            (Fire, Cook) => "heat",
+            (Fire, Light) if next.topic != "coat" => "flame",
+            (Fire, Bind) if next.topic == "process" => "process",
+            (Haft, Hunt) if next.topic == "hunt" && supplies() => "spear",
+            (Haft, Fish) if next.topic == "spearfish" && supplies() => "spear",
+            (Haft, Butcher) if supplies() => "dress",
+            (Haft, Bind) if next.topic == "bond" && next.recipe()?.outputs[0].has(output?) => {
+                "joint"
+            }
+            (Haft, Bind) if next.topic == "scrape" && supplies() => "scrape",
+            (Haft, Bind | Sew | Fish) if supplies() => "knife",
+            (Hunt, Butcher) if supplies() => "game",
+            (Butcher, Bind | Sew | Gear | Light | Fish) if supplies() => match output? {
+                "civilization:animal_fat" => "fat",
+                "civilization:bone" | "civilization:antler" => "bone",
+                "civilization:sinew" => "sinew",
+                _ => "hide",
+            },
+            _ => return None,
+        })
     }
 }
 
@@ -126,9 +207,8 @@ impl Book {
             "drill" | "strip" | "cool" | "eat" | "unpack" => self.practice.contains(m.action),
             "hunt" => self.practice.contains("hunt"),
             "butcher" => self.practice.contains("butcher") && self.has(product),
-            "bond" | "scrape" | "process" | "ash" | "plate" | "spit" | "split" => {
-                self.practice.contains(&format!("{}/{product}", m.action))
-            }
+            "bond" | "scrape" | "process" | "ash" | "plate" | "spit" | "split" | "angle"
+            | "spearfish" => self.practice.contains(&format!("{}/{product}", m.action)),
             "craft" if product == crate::paleo::lighting::TORCH && m.inputs[0].has(product) => {
                 self.practice.contains("coat")
             }
@@ -210,7 +290,7 @@ impl Book {
                     (if hammer { "knap" } else { "edge" }, Some(Stone), has(raw))
                 }
                 "hits" => ("shape", Some(Stone), knapped && has(raw)),
-                "grass" => ("grass", None, cutter && !has(FIBER)),
+                "grass" => ("grass", Some(Cord), cutter && !has(FIBER)),
                 "split" => ("split", None, ready),
                 "strip" => ("strip", None, ready),
                 "dig" => (
@@ -230,7 +310,7 @@ impl Book {
                 "unpack" => ("unpack", None, ready),
                 "crush" if raw == "civilization:hazelnut" => ("nut", None, has(raw)),
                 "crush" => ("pound", None, has(raw)),
-                "cut" if product == STICK => ("whittle", None, ready),
+                "cut" if product == STICK => ("whittle", Some(Carve), ready),
                 "cut" if product == forage::STICK => ("digging", None, ready),
                 "cut" if product == cooking::SPIT => (
                     "skewer",
@@ -239,24 +319,37 @@ impl Book {
                 ),
                 "cut" => ("slice", None, has(raw)),
                 "hunt" => ("hunt", Some(Hunt), ready),
-                "butcher" => ("butcher", Some(Hunt), has(raw)),
+                "spearfish" | "angle" => {
+                    // Give one lead per technique. The individual species only
+                    // become browsable after a catch by that particular method.
+                    let tried = crate::wildlife::hunt::fishing::CATCH
+                        .iter()
+                        .any(|id| self.practice.contains(&format!("{}/{id}", m.action)));
+                    (
+                        m.action,
+                        Some(Fish),
+                        !tried && (ready || (m.action == "angle" && has(raw))),
+                    )
+                }
+                "butcher" => ("butcher", Some(Butcher), has(raw)),
                 "bond" => (
                     "bond",
                     Some(Bind),
                     has(raw) && self.any(&crate::paleo::haft::GLUES),
                 ),
                 "scrape" => ("scrape", Some(Bind), ready),
-                "process" if name == "burning_stick" => ("brand", Some(Hunt), heat && has(raw)),
+                "process" if name == "burning_stick" => ("brand", Some(Light), heat && has(raw)),
                 "process" => ("process", Some(Bind), heat && ready),
                 "craft" => match name {
-                    "bundle_torch" if raw == product => ("coat", Some(Keep), ready),
-                    "bundle_torch" => ("torch", Some(Keep), ready),
-                    "grease_lamp" => ("lamp", Some(Keep), ready),
+                    "bundle_torch" if raw == product => ("coat", Some(Light), ready),
+                    "bundle_torch" => ("torch", Some(Light), ready),
+                    "grease_lamp" => ("lamp", Some(Light), ready),
                     "straw_mat" => ("sleep", Some(Gear), ready || (has(CORD) && has(FIBER))),
+                    "hide_mat" => ("hide_mat", Some(Gear), ready || (has(CORD) && has(raw))),
                     "shelter" => ("shelter", Some(Gear), has(CORD) && has(WOOD)),
                     "waterproof_glue" => ("seal", Some(Bind), has("civilization:animal_fat")),
                     "fiber_cord" => ("cord", Some(Cord), has(FIBER)),
-                    "hearth" => ("hearth", None, has(WOOD)),
+                    "hearth" => ("hearth", Some(Hearth), has(WOOD)),
                     "griddle" => ("griddle", None, hearth && has(raw)),
                     "fire_bow" => (
                         "bow",
@@ -276,10 +369,19 @@ impl Book {
                     {
                         ("haft", Some(Haft), has(raw))
                     }
-                    "snare" => ("snare", if done { Some(Hunt) } else { None }, ready),
-                    "bone_harpoon" | "atlatl" | "wooden_hook" | "bone_hook" => {
-                        ("tackle", Some(Hunt), ready)
+                    "snare" => ("snare", Some(Hunt), ready),
+                    "fish_gorge" | "shell_hook" | "bone_harpoon" => (
+                        name,
+                        Some(Fish),
+                        ready || (cutter && m.inputs[0].ids.iter().any(|id| has(id))),
+                    ),
+                    "primitive_fishing_rod" => {
+                        ("rod", Some(Fish), m.inputs[0].ids.iter().any(|id| has(id)))
                     }
+                    "atlatl" | "wooden_hook" | "bone_hook" => ("tackle", Some(Hunt), ready),
+                    "rawhide_strip" | "tanned_hide" => ("leather", Some(Sew), ready),
+                    "bone_needle" | "hide_bracers" | "hide_leggings" | "hide_robe"
+                    | "hide_pouch" | "spear_bag" | "fur_coat" => ("sew", Some(Sew), ready),
                     _ if crate::paleo::MATERIALS
                         .split_whitespace()
                         .any(|id| id == name) =>
@@ -312,8 +414,10 @@ impl Book {
                     && out.iter().any(|g| {
                         !g.done
                             && g.topic == topic
-                            && (!matches!(topic, "kit" | "join" | "tackle" | "process" | "bond")
-                                || g.recipe().is_some_and(|other| other.inputs[0].has(raw)))
+                            && (!matches!(
+                                topic,
+                                "kit" | "sew" | "join" | "leather" | "tackle" | "process" | "bond"
+                            ) || g.recipe().is_some_and(|other| other.inputs[0].has(raw)))
                     })
                 {
                     continue;
