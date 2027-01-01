@@ -6,7 +6,7 @@ on:
     tags: ['v*']
   pull_request:
   schedule:
-    - cron: '37 12 * * *'
+    - cron: '0 18 * * *'  # 02:00 Beijing time (UTC+8) the next day
   workflow_dispatch:
 
 permissions:

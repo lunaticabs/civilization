@@ -32,11 +32,10 @@
 
 ## 本地同步
 
-拉取代码后直接运行需要的 Make 目标即可。比如在 `master` 上执行以下命令。
+想试玩最新的 `master` 时，先确认当前分支和本地改动，再拉取一次代码并开测试世界。连续试玩同一版本或调试本地修改时，可以直接运行 Make 目标。
 
 ```sh
-git pull --ff-only
-make test
+git pull --ff-only && make test-world
 ```
 
 [工具链脚本](../scripts/toolchain.py) 按当前检出的 `horizon-mod.toml` 选择 Horizon 的完整提交号，读取对应 SDK 的 Rust 版本。缺少工具时，脚本用 rustup 安装指定版本及 rustfmt、Clippy 和 `wasm32-unknown-unknown`，从同一 Horizon 提交构建 `cargo-horizon-mod`，再由官方工具获取并验证签名 SDK。首次同步需要网络和编译时间。已有匹配缓存时可直接复用。
@@ -47,7 +46,7 @@ make test
 
 ## GitHub Actions
 
-[CI](https://github.com/lunaticabs/civilization/actions/workflows/ci.yml) 在分支推送、PR、`v*` 标签推送、手动运行和每天 12:37 UTC 触发。每日任务读取[官方 Nightly 的 sdk.json](https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json)。仓库已对齐时跳过三平台重建。
+[CI](https://github.com/lunaticabs/civilization/actions/workflows/ci.yml) 在分支推送、PR、`v*` 标签推送、手动运行和每天北京时间 02:00（前一天 18:00 UTC）触发。每日任务读取[官方 Nightly 的 sdk.json](https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json)。仓库已对齐时跳过三平台重建。
 
 1. 发现新版时，Linux 在临时检出中调用共用脚本和官方 `cargo horizon-mod update`，一起更新 Horizon、Minecraft、Mixins，解析必要的 `Cargo.lock` 变化。记录清单和锁文件的摘要，供所有后续任务核对。
 2. Linux、macOS 和 Windows 使用同一份候选文件和同一套同步脚本，验证签名 SDK、资源、原生及 WebAssembly 编译、格式、Clippy 和 Rust 测试。Linux 还运行 `make build`、`python3 scripts/release.py --check-package` 和 `cargo horizon-mod fits`。版本匹配的推送及有更新的每日构建会保留原生源码包和 SHA-256 校验文件 7 天。
