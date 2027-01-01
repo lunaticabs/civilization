@@ -255,7 +255,7 @@ pub(super) fn draw(
     let fire = player.lesson == Lesson::Fire;
     stage.base(fire);
     let timing = player.lesson == Lesson::Stone && step == 2;
-    let (center, scale) = if let Lesson::Recipe(i) = player.lesson {
+    let (center, scale) = if let Lesson::Method(i) = player.lesson {
         stage.workshop(i, step, t);
         ([0.5, 0.33, 0.5], 71.)
     } else if fire {

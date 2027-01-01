@@ -324,10 +324,10 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
         }
         BOW if b.end > 0 || b.layer == ASH_LAYER => tr("action.civilization.board.collect"),
         BOW if b.layer != 0 => {
-            if !creative && p.food(h)?.level < COST {
-                Text::translate("action.civilization.board.hunger", vec![number(COST)])
-            } else if !creative && e.click.stack?.damage() > (DURABILITY - COST) as u32 {
-                tr("action.civilization.board.worn")
+            if !creative
+                && let Some(reason) = cost_warning(p.food(h)?.level, e.click.stack?.damage())
+            {
+                reason
             } else if ember::wet(h, p, l) || climate(h, l, pos).1 == 0 {
                 tr("action.civilization.board.wet")
             } else {
@@ -360,11 +360,37 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
     Some(())
 }
 
+fn cost_warning(hunger: i32, damage: u32) -> Option<Text> {
+    if hunger < COST {
+        Some(Text::translate(
+            "action.civilization.board.hunger",
+            vec![number(COST)],
+        ))
+    } else if damage > (DURABILITY - COST) as u32 {
+        Some(tr("action.civilization.board.worn"))
+    } else {
+        None
+    }
+}
+
 fn spent(age: i32) -> i32 {
     age * COST / TICKS
 }
 
 impl Session {
+    // A changed or already smouldering layer cancels the stroke. Charge only
+    // when the cumulative cost increases, including on the ignition tick.
+    fn drill(&mut self, board: &mut Board, now: impl FnOnce() -> Option<i64>) -> Option<bool> {
+        if board.layer != self.layer || board.end != 0 {
+            return None;
+        }
+        self.age += 1;
+        if self.age == TICKS {
+            board.end = now()? + ember::SHORT_TICKS;
+        }
+        Some(spent(self.age) > spent(self.age - 1))
+    }
+
     fn advance(&mut self, h: &mut dyn ServerHost, p: PlayerRef) -> Option<bool> {
         let l = p.level(h)?;
         let living = LivingRef::new(p.entity());
@@ -387,17 +413,17 @@ impl Session {
         }
         let be = h.block_entity(l, self.pos)?;
         let mut board = Board::read(&be.data(h)?);
-        if board.layer != self.layer || board.end != 0 {
-            return None;
-        }
-        self.age += 1;
-        if spent(self.age) > spent(self.age - 1) && !p.is_creative(h)? {
+        if self.drill(&mut board, || l.game_time(h))? && !p.is_creative(h)? {
             let food = p.food(h)?;
-            if food.level < 1 || !p.set_food_level(h, food.level - 1) {
+            if food.level < 1 {
                 return None;
             }
-            if food.saturation > (food.level - 1) as f32 {
-                p.set_saturation(h, (food.level - 1) as f32);
+            let remaining = food.level - 1;
+            if !p.set_food_level(h, remaining) {
+                return None;
+            }
+            if food.saturation > remaining as f32 {
+                p.set_saturation(h, remaining as f32);
             }
             let _ = living.hurt_and_break(h, EquipmentSlot::MainHand, 1);
         }
@@ -416,8 +442,7 @@ impl Session {
         {
             smoke(h, l, self.pos);
         }
-        if self.age == TICKS {
-            board.end = l.game_time(h)? + ember::SHORT_TICKS;
+        if board.end > 0 {
             if !be.replace_data(h, board.save()).ok()? {
                 return None;
             }
@@ -462,28 +487,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_final_drill_requires_eight_points_of_both_food_and_durability() {
+        assert!(cost_warning(7, 0).is_some());
+        assert!(cost_warning(20, 25).is_some());
+        assert!(cost_warning(8, 24).is_none());
+        assert!(cost_warning(20, 0).is_none());
+    }
+
+    #[test]
     fn costs_are_incremental_and_the_last_point_is_due_on_completion() {
-        let charges: Vec<_> = (1..=TICKS).filter(|t| spent(*t) > spent(t - 1)).collect();
+        let (host, [bow]) = crate::test_items([BOW]);
+        let mut use_bow = UseDurationEvent {
+            stack: &ItemStack::of(bow),
+            duration: 0,
+        };
+        Bow.use_duration(&host, &mut use_bow);
+
+        let mut session = Session {
+            player: 1,
+            dimension: "minecraft:overworld".into(),
+            pos: [0; 3],
+            layer: 1,
+            age: 0,
+            slot: 0,
+        };
+        let mut board = Board::default();
+        assert_eq!(session.drill(&mut board, || Some(43)), None);
+        board.layer = 1;
+        let mut charges = vec![];
+        for tick in 1..=300 {
+            assert_eq!(board.end, 0);
+            if session.drill(&mut board, || Some(43 + tick)).unwrap() {
+                charges.push(tick);
+            }
+        }
         assert_eq!(charges, [38, 75, 113, 150, 188, 225, 263, 300]);
+        assert_eq!(use_bow.duration - session.age, 2, "release margin");
+        assert_eq!(board.end, 543);
+        assert_eq!(session.drill(&mut board, || Some(344)), None);
         assert_eq!(spent(TICKS), 8);
         assert_eq!(spent(TICKS) * 4, DURABILITY);
         assert_eq!(spent(90) + spent(TICKS), 10);
     }
 
     #[test]
+    fn the_drill_starts_smoking_after_five_seconds_and_accelerates_after_eleven() {
+        let period = |tick: i32| smoke_period(tick as f32 / 300.);
+        assert_eq!(period(0), None);
+        assert_eq!(period(100), None);
+        let first = period(101).unwrap();
+        assert_eq!(period(220), Some(first));
+        let last = period(221).unwrap();
+        assert!(last > 0 && last < first);
+        assert_eq!(period(300), Some(last));
+    }
+
+    #[test]
     fn deadline_survives_reload_and_turns_both_tinders_into_ash() {
+        let keys = crate::test_world::register(resolve_keys);
+        let host = mod_api::testing::FakeHost::new();
+        let mut ticks = BlockEntityTicksEvent {
+            block: BOARD,
+            ticks: false,
+        };
+        BoardPart.block_entity_ticks(&host, &mut ticks);
+        assert!(ticks.ticks);
+        assert_eq!(Board::default().content(&keys), None);
         for layer in [1, 2] {
-            let b = Board {
+            let mut b = Board {
                 layer,
                 dimension: "minecraft:overworld".into(),
-                end: 43 + ember::SHORT_TICKS,
+                end: 0,
             };
-            let mut restored = Board::read(&b.save());
+            b.expire(43);
+            let source = ItemStack::of(keys.tinder[(layer - 1) as usize]);
+            assert_eq!(b.content(&keys), Some(source.clone()));
+            b.end = 43 + ember::SHORT_TICKS;
+            let mut entity = ModBlockEntity::default();
+            entity.nbt = b.save();
+            let mut update = BlockEntityUpdateTagEvent {
+                pos: [0; 3],
+                level: host.level.level(),
+                entity: &entity,
+            };
+            let client = BoardPart.block_entity_update_tag(&mut update).unwrap();
+            assert_eq!(client, entity.nbt);
+            let mut restored = Board::read(&entity.nbt);
             assert_eq!(restored.dimension, b.dimension);
             restored.expire(242);
             assert_eq!((restored.layer, restored.end), (layer, 243));
+            assert_eq!(restored.content(&keys), ember::lit_stack(&source, 243));
             restored.expire(243);
             assert_eq!((restored.layer, restored.end), (ASH_LAYER, 0));
+            assert_eq!(restored.content(&keys), Some(ItemStack::of(keys.ash)));
             restored.expire(999);
             assert_eq!(restored.layer, ASH_LAYER);
         }

@@ -7,12 +7,7 @@ pub const STONES: [&str; 2] = [
 ];
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    let torch = Torch {
-        key: r.item_key(TORCH),
-        wood: WOOD.map(|s| r.item_key(s)),
-        cord: r.item_key(crate::tools::FIBER_CORD_ID),
-        coatings: COATINGS.map(|s| r.item_key(s)),
-    };
+    let torch = Torch::new(|id| r.item_key(id));
     let lamp = Lamp {
         key: r.item_key(LAMP),
         stone: STONES.map(|s| r.item_key(s)),
@@ -29,6 +24,40 @@ struct Torch {
     cord: ItemKey,
     coatings: [ItemKey; 3],
 }
+impl Torch {
+    fn new(mut key: impl FnMut(&str) -> ItemKey) -> Self {
+        Self {
+            key: key(TORCH),
+            wood: WOOD.map(&mut key),
+            cord: key(crate::tools::FIBER_CORD_ID),
+            coatings: COATINGS.map(&mut key),
+        }
+    }
+}
+
+#[cfg(test)]
+impl crate::test_world::TestWorld {
+    pub fn craft_torch(&mut self, player: u128) -> Option<i32> {
+        let recipe = Torch::new(|id| self.key(id));
+        self.assemble(player, TORCH, &recipe)
+    }
+
+    pub fn light_torch(&mut self, player: u128, slot: i32) {
+        assert_eq!(self.slot(player, slot).unwrap().item(), self.key(TORCH));
+        let stack = self
+            .host
+            .players
+            .get_mut(player)
+            .unwrap()
+            .slots
+            .get_mut(&slot)
+            .unwrap();
+        let mut fuel = Fuel::read(TORCH, data(stack));
+        assert!(fuel.ignite(self.now));
+        fuel.write(stack).unwrap();
+    }
+}
+
 impl CraftingRecipeKind for Torch {
     type Value = u8;
     fn codec(&self) -> Option<CraftingRecipeCodec<u8>> {

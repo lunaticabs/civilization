@@ -27,17 +27,23 @@ impl Pursuit {
     }
 }
 
-impl Mind {
-    pub fn observe_pursuit(&mut self, kind: Species, s: &Scene, pos: Point, at: Point) {
+impl Body {
+    pub fn observe_pursuit(
+        &mut self,
+        s: &Surroundings,
+        pos: Point,
+        at: Point,
+        retreating: bool,
+        continuing: bool,
+    ) {
         let previous = self.pursuit.take();
         let Some(player) = self.target else { return };
-        if matches!(kind, Deer | Sheep)
-            || s.baby
+        if s.baby
             || s.peaceful
             || !s.visible
             || s.d >= SAFE_GAP
             || self.afraid(s.now)
-            || self.health.is_some_and(|hp| hp < CAUTIOUS_HP)
+            || self.injured()
             || s.allies > s.pack
         {
             return;
@@ -54,9 +60,7 @@ impl Mind {
         };
         // A daytime wolf can stop or briefly turn back as its wound wears
         // off. Only a retreat can start a new pursuit.
-        let retreating = matches!(self.action, Flee | Recover);
-        let turning = self.action == Chase && matches!(kind, Wolf | Hyena);
-        if (retreating || turning || matches!(self.action, Idle | Shadow | Watch))
+        if (retreating || continuing)
             && let Some(prev) = previous
             && prev.player == player
             && s.now - prev.last == THINK_INTERVAL
@@ -85,17 +89,37 @@ impl Mind {
         self.pursuit = Some(sample);
     }
 
-    pub(super) fn turn_on_pursuer(&self, kind: Species, s: &Scene) -> Option<Action> {
-        let p = self.pursuit?;
-        if p.paused || s.now - p.since < PURSUIT_TICKS || s.now - p.last_gain < STALLED_TICKS {
+    pub fn pressed(&self, now: i64) -> bool {
+        self.pursuit.is_some_and(|p| {
+            !p.paused && now - p.since >= PURSUIT_TICKS && now - p.last_gain >= STALLED_TICKS
+        })
+    }
+}
+
+impl Mind {
+    pub fn observe_pursuit(&mut self, kind: Species, s: &Surroundings, pos: Point, at: Point) {
+        if !matches!(kind, Deer | Sheep) {
+            self.body.observe_pursuit(
+                s,
+                pos,
+                at,
+                matches!(self.action, Flee | Recover),
+                matches!(self.action, Idle | Shadow | Watch)
+                    || (kind == Hyena && self.action == Chase),
+            );
+        }
+    }
+
+    pub(super) fn turn_on_pursuer(&self, kind: Species, s: &Surroundings) -> Option<Action> {
+        if !self.body.pressed(s.now) {
             return None;
         }
         // Stop yielding ground even if the bite cooldown hasn't finished.
-        if s.now < self.next_hit {
+        if s.now < self.body.next_hit {
             return Some(Watch);
         }
         Some(match kind {
-            Wolf | Hyena if s.d < 8. => Counter,
+            Hyena if s.d < 8. => Counter,
             Bear if s.d < 6. => Chase,
             Boar | Ox if s.d <= charge_range(kind) => Windup,
             Cat | Croc if s.d < pounce_range(kind, s.water) => Pounce,
@@ -108,14 +132,17 @@ impl Mind {
 mod tests {
     use super::*;
 
-    fn retreat(d: f64) -> (Mind, Scene) {
+    fn retreat(d: f64) -> (Mind, Surroundings) {
         let m = Mind {
             action: Recover,
-            target: Some(1),
-            health: Some(0.95),
+            body: Body {
+                target: Some(1),
+                health: Some(0.95),
+                ..Body::default()
+            },
             ..Default::default()
         };
-        let s = Scene {
+        let s = Surroundings {
             d,
             visible: true,
             ..Default::default()
@@ -123,7 +150,7 @@ mod tests {
         (m, s)
     }
 
-    fn step(m: &mut Mind, kind: Species, s: &mut Scene, z: f64) -> Action {
+    fn step(m: &mut Mind, kind: Species, s: &mut Surroundings, z: f64) -> Action {
         m.observe_pursuit(kind, s, [0., 0., z + s.d], [0., 0., z]);
         let action = m.decide(kind, s);
         m.switch(action, s.now);
@@ -133,42 +160,41 @@ mod tests {
 
     #[test]
     fn persistent_pursuit_triggers_one_short_rush_even_by_day() {
-        for kind in [Wolf, Hyena] {
-            let (mut m, mut s) = retreat(5.);
-            for i in 0..3 {
-                assert_eq!(step(&mut m, kind, &mut s, i as f64), Recover);
-            }
-            assert_eq!(s.now, 15);
-            assert_eq!(step(&mut m, kind, &mut s, 3.), Counter);
-            assert_eq!(step(&mut m, kind, &mut s, 3.), Counter);
-            let mut hit = m;
-            hit.landed_hit(kind, [0.; 3], s.now);
-            assert_eq!(step(&mut hit, kind, &mut s, 4.), Recover);
-            s.now = m.since + 30;
-            assert_eq!(step(&mut m, kind, &mut s, 4.), Recover);
+        let kind = Hyena;
+        let (mut m, mut s) = retreat(5.);
+        for i in 0..3 {
+            assert_eq!(step(&mut m, kind, &mut s, i as f64), Recover);
         }
+        assert_eq!(s.now, 15);
+        assert_eq!(step(&mut m, kind, &mut s, 3.), Counter);
+        assert_eq!(step(&mut m, kind, &mut s, 3.), Counter);
+        let mut hit = m;
+        hit.landed_hit(kind, [0.; 3], s.now);
+        assert_eq!(step(&mut hit, kind, &mut s, 4.), Recover);
+        s.now = m.since + 30;
+        assert_eq!(step(&mut m, kind, &mut s, 4.), Recover);
     }
 
     #[test]
     fn brief_stops_and_a_failed_defence_do_not_erase_the_players_approach() {
         let (mut m, mut s) = retreat(5.);
         m.action = Flee;
-        step(&mut m, Wolf, &mut s, 0.);
+        step(&mut m, Hyena, &mut s, 0.);
         s.d = 6.;
-        assert_eq!(step(&mut m, Wolf, &mut s, 1.), Idle);
+        assert_eq!(step(&mut m, Hyena, &mut s, 1.), Idle);
         s.d = 5.;
-        assert_eq!(step(&mut m, Wolf, &mut s, 1.), Flee);
-        assert_eq!(step(&mut m, Wolf, &mut s, 2.), Counter);
+        assert_eq!(step(&mut m, Hyena, &mut s, 1.), Flee);
+        assert_eq!(step(&mut m, Hyena, &mut s, 2.), Counter);
 
         let (mut m, mut s) = retreat(5.);
-        m.hurt_until = 50;
+        m.body.hurt_until = 50;
         // The pursuit starts just before the wound wears off.
         s.now = 35;
         for i in 0..3 {
-            step(&mut m, Wolf, &mut s, i as f64);
+            step(&mut m, Hyena, &mut s, i as f64);
         }
         assert_eq!(m.action, Chase);
-        assert_eq!(step(&mut m, Wolf, &mut s, 3.), Counter);
+        assert_eq!(step(&mut m, Hyena, &mut s, 3.), Counter);
     }
 
     #[test]
@@ -200,7 +226,7 @@ mod tests {
         for _ in 0..=12 {
             assert_eq!(step(&mut m, Boar, &mut s, 0.), Recover);
         }
-        let p = m.pursuit.unwrap();
+        let p = m.body.pursuit.unwrap();
         assert!(!p.followed([0., 0., 6.], [1., 0., 0.]));
         assert!(!p.followed([0., 0., 6.], [0., 1., 0.]));
         assert!(!p.followed([0., 0., 6.], [0., 0., 5.]));
@@ -215,27 +241,27 @@ mod tests {
     #[test]
     fn breaking_contact_changing_players_or_genuine_danger_cancels_the_turn() {
         let (mut m, mut s) = retreat(5.);
-        m.next_hit = 20;
+        m.body.next_hit = 20;
         for i in 0..=3 {
-            step(&mut m, Wolf, &mut s, i as f64);
+            step(&mut m, Hyena, &mut s, i as f64);
         }
         assert_eq!(m.action, Watch);
         for case in 0..9 {
             let mut m = m;
-            let mut s = Scene { ..s };
+            let mut s = Surroundings { ..s };
             match case {
                 0 => s.visible = false,
                 1 => s.now += 5,
-                2 => m.target = Some(2),
-                3 => m.frighten(s.now + 80),
-                4 => m.health = Some(0.35),
+                2 => m.body.target = Some(2),
+                3 => m.body.frighten(s.now + 80),
+                4 => m.body.health = Some(0.35),
                 5 => s.allies = 1,
                 6 => s.baby = true,
                 7 => s.peaceful = true,
                 _ => s.d = 14.,
             }
-            assert!(!step(&mut m, Wolf, &mut s, 4.).attacking());
+            assert!(!step(&mut m, Hyena, &mut s, 4.).attacking());
         }
-        assert!(!step(&mut m, Wolf, &mut s, 3.).attacking());
+        assert!(!step(&mut m, Hyena, &mut s, 3.).attacking());
     }
 }

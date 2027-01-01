@@ -395,3 +395,6 @@ mod tests {
         assert_eq!(form("other:oak_log", "minecraft:oak_leaves"), None);
     }
 }
+
+#[cfg(test)]
+mod placement_tests;

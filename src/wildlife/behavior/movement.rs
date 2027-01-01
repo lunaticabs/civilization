@@ -14,13 +14,30 @@ pub(super) fn bearing(from: Point, to: Point) -> Point {
     [x / length, 0., z / length]
 }
 
-fn heading([x, _, z]: Point) -> Option<f32> {
+pub(super) fn heading([x, _, z]: Point) -> Option<f32> {
     (x.hypot(z) > 0.001).then(|| (-x).atan2(z).to_degrees() as f32)
 }
 
 fn behind(yaw: f32, [x, _, z]: Point) -> bool {
     let (sin, cos) = (yaw as f64).to_radians().sin_cos();
     z * cos - x * sin < -0.001
+}
+
+// Damage arrives before the client finishes interpolating a U-turn. Face
+// a pursuer behind the mob first and retry next time without spending a bite.
+pub(super) fn turn_for_attack(
+    h: &mut dyn ServerHost,
+    m: MobRef,
+    direction: Point,
+    close: bool,
+) -> bool {
+    let a = m.entity();
+    let turning = close && a.body_yaw(h).is_some_and(|yaw| behind(yaw, direction));
+    face(h, a, direction);
+    if turning {
+        m.stop(h);
+    }
+    turning
 }
 
 // Do not carry a short lunge past the victim between contact checks.
@@ -43,13 +60,22 @@ pub(super) fn face(h: &mut dyn ServerHost, a: EntityRef, direction: Point) {
     a.set_head_yaw(h, yaw);
 }
 
-fn flank(pos: Point, at: Point, radius: f64, sideways: f64) -> Point {
+pub(super) fn flank(pos: Point, at: Point, radius: f64, sideways: f64) -> Point {
     let [x, _, z] = bearing(at, pos);
     [
         at[0] + x * radius + z * sideways,
         at[1],
         at[2] + z * radius - x * sideways,
     ]
+}
+
+pub(super) fn escape_from_fire(pos: Point, source: Point, exit: Option<Point>) -> Point {
+    exit.unwrap_or_else(|| offset(pos, source, 6.))
+}
+
+// Circle just outside the light instead of pathing through it.
+fn fire_flank(a: EntityRef, pos: Point, source: Point, depth: f64) -> Option<Point> {
+    (depth <= -0.5).then(|| flank(pos, source, distance(pos, source) + 1., 3. * side(a)))
 }
 
 pub(super) fn avoid_fire(
@@ -63,20 +89,15 @@ pub(super) fn avoid_fire(
 ) {
     let a = m.entity();
     m.stop(h);
-    if depth <= -0.5 {
-        // Circle just outside the light instead of pathing through it.
-        m.move_to(
-            h,
-            flank(pos, source, distance(pos, source) + 1., 3. * side(a)),
-            0.65,
-        );
+    if let Some(goal) = fire_flank(a, pos, source, depth) {
+        m.move_to(h, goal, 0.65);
         m.look_at(h, target);
         return;
     }
     // A straight line away from the hearth can run into the back of
     // the den. Get out through its mouth before retreating normally.
     let exit = den.and_then(|home| home.escape(pos));
-    let goal = exit.unwrap_or_else(|| offset(pos, source, 6.));
+    let goal = escape_from_fire(pos, source, exit);
     // The middle of a burning hearth is taller than a normal step.
     // Let the bear clear it in one jump without resetting its fall.
     let lift = if exit.is_some() && distance(pos, source) < 2.25 {
@@ -130,11 +151,45 @@ fn strike(
     target: &Target,
     mind: &mut Mind,
 ) -> bool {
-    let s = &target.scene;
-    if !s.visible || s.d >= reach(kind) || s.now < mind.next_hit {
+    if !contact(h, a, kind, target, &mut mind.body) {
         return false;
     }
+    if matches!(kind, Boar | Ox) {
+        let k = if kind == Ox { 0.65 } else { 0.45 };
+        target
+            .player
+            .entity()
+            .push(h, [mind.aim[0] * k, 0.22, mind.aim[2] * k]);
+    }
+    mind.landed_hit(kind, pos, target.scene.now);
+    true
+}
+
+pub(super) fn contact(
+    h: &mut dyn ServerHost,
+    a: EntityRef,
+    kind: Species,
+    target: &Target,
+    body: &mut Body,
+) -> bool {
+    let s = &target.scene;
+    let Some(damage) = contact_damage(kind, s.visible, s.d, s.now, &mut body.next_hit) else {
+        return false;
+    };
     let victim = target.player.entity();
+    victim.hurt(h, "minecraft:mob_attack", damage, Some(a), Some(a)) == Some(true)
+}
+
+fn contact_damage(
+    kind: Species,
+    visible: bool,
+    d: f64,
+    now: i64,
+    next_hit: &mut i64,
+) -> Option<f32> {
+    if !visible || d >= reach(kind) || now < *next_hit {
+        return None;
+    }
     let damage = match kind {
         Ox => 8.,
         Boar => 6.,
@@ -143,18 +198,10 @@ fn strike(
         Croc => 7.,
         Wolf => 5.,
         Hyena => 4.,
-        Sheep | Deer => return false,
+        Sheep | Deer => return None,
     };
-    mind.next_hit = s.now + 20;
-    if victim.hurt(h, "minecraft:mob_attack", damage, Some(a), Some(a)) != Some(true) {
-        return false;
-    }
-    if matches!(kind, Boar | Ox) {
-        let k = if kind == Ox { 0.65 } else { 0.45 };
-        victim.push(h, [mind.aim[0] * k, 0.22, mind.aim[2] * k]);
-    }
-    mind.landed_hit(kind, pos, s.now);
-    true
+    *next_hit = now + 20;
+    Some(damage)
 }
 
 fn retreat(
@@ -180,12 +227,12 @@ fn retreat(
         }
         return;
     }
-    let fleeing = scared && mind.afraid(s.now);
+    let fleeing = scared && mind.body.afraid(s.now);
     let gap = if scared {
         mind::SAFE_GAP
     } else if kind == Boar {
         9.
-    } else if matches!(kind, Wolf | Hyena | Croc) {
+    } else if matches!(kind, Hyena | Croc) {
         5.
     } else {
         7.
@@ -220,19 +267,23 @@ fn retreat(
 
 // A point straight away from the player can be inside a hillside. If the
 // first few steps are blocked, give navigation a clear diagonal or side exit.
-fn escape_route(h: &dyn Host, a: EntityRef, pos: Point, goal: Point) -> Point {
+pub(super) fn escape_route(h: &dyn Host, a: EntityRef, pos: Point, goal: Point) -> Point {
     let Some(l) = a.level(h) else { return goal };
+    clear_route(pos, goal, side(a), |start, end| {
+        l.clip(h, start, end, ClipBlock::Collider, ClipFluid::None)
+            .is_some_and(|hit| hit.miss)
+    })
+}
+
+fn clear_route(pos: Point, goal: Point, side: f64, clear: impl Fn(Point, Point) -> bool) -> Point {
     let [x, _, z] = bearing(pos, goal);
     let [px, py, pz] = pos;
-    let side = side(a);
     for (forward, across) in [(1., 0.), (0.6, 0.8), (0.6, -0.8), (0., 1.), (0., -1.)] {
         let dx = x * forward + z * across * side;
         let dz = z * forward - x * across * side;
         let start = [px, py + 0.9, pz];
         let end = [px + 4. * dx, py + 0.9, pz + 4. * dz];
-        if l.clip(h, start, end, ClipBlock::Collider, ClipFluid::None)
-            .is_some_and(|hit| hit.miss)
-        {
+        if clear(start, end) {
             return if across == 0. {
                 goal
             } else {
@@ -241,6 +292,17 @@ fn escape_route(h: &dyn Host, a: EntityRef, pos: Point, goal: Point) -> Point {
         }
     }
     goal
+}
+
+pub(super) fn wander(h: &mut dyn ServerHost, m: MobRef, pos: Point, t: i64) {
+    if t % 80 == 0 && m.is_done(h) != Some(false) {
+        let angle = (t as f64 * 1.72).sin() * std::f64::consts::PI;
+        m.move_to(
+            h,
+            [pos[0] + 5. * angle.cos(), pos[1], pos[2] + 5. * angle.sin()],
+            0.72,
+        );
+    }
 }
 
 pub(super) fn act(
@@ -283,13 +345,8 @@ pub(super) fn act(
                 } else if s.d < 14. {
                     m.look_at(h, at);
                 }
-            } else if t % 80 == 0 && m.is_done(h) != Some(false) {
-                let angle = (t as f64 * 1.72).sin() * std::f64::consts::PI;
-                m.move_to(
-                    h,
-                    [pos[0] + 5. * angle.cos(), pos[1], pos[2] + 5. * angle.sin()],
-                    0.72,
-                );
+            } else {
+                wander(h, m, pos, t);
             }
         }
         Watch | Warn => {
@@ -380,17 +437,10 @@ pub(super) fn act(
         Chase | Counter | Pounce => {
             // Let navigation turn around obstacles between launch and contact.
             let close = s.d < reach(kind);
-            if close || (!s.water && (entering || action == Pounce)) {
-                let direction = bearing(pos, at);
-                // Damage arrives before the client finishes interpolating a
-                // U-turn. Face a pursuer at our back first, then recheck sight
-                // and reach on the next decision without spending the bite.
-                let turning = close && a.body_yaw(h).is_some_and(|yaw| behind(yaw, direction));
-                face(h, a, direction);
-                if turning {
-                    m.stop(h);
-                    return;
-                }
+            if (close || (!s.water && (entering || action == Pounce)))
+                && turn_for_attack(h, m, bearing(pos, at), close)
+            {
+                return;
             }
             m.look_at(h, at);
             if strike(h, a, kind, pos, target, mind) {
@@ -480,5 +530,67 @@ mod tests {
             assert!(z < 0. && -z * THINK_INTERVAL as f64 <= gap);
         }
         assert_eq!(pounce_velocity(start, [5., 0., 0.])[0], 0.78);
+        let [vx, _, vz] = pounce_velocity([10., 64., -7.], [11.5, 65., -5.]);
+        assert!((vx * THINK_INTERVAL as f64 - 1.5).abs() < 1e-9);
+        assert!((vz * THINK_INTERVAL as f64 - 2.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn animals_circle_opposite_sides_of_the_fire_only_outside_the_light() {
+        let fire = [4., 70., 6.];
+        let pos = [10., 70., 6.];
+        for (id, z) in [(2, 3.), (3, 9.)] {
+            let a = EntityRef::new(mod_api::WorldEpoch::new(1), id);
+            assert_eq!(fire_flank(a, pos, fire, -0.5), Some([11., 70., z]));
+            assert_eq!(fire_flank(a, pos, fire, -0.49), None);
+        }
+    }
+
+    #[test]
+    fn only_visible_targets_inside_melee_reach_spend_the_twenty_tick_cooldown() {
+        for (kind, limit, damage) in [
+            (Ox, 2.3, 8.),
+            (Bear, 2.3, 10.),
+            (Croc, 2.3, 7.),
+            (Boar, 1.8, 6.),
+            (Cat, 1.8, 9.),
+            (Wolf, 1.8, 5.),
+            (Hyena, 1.8, 4.),
+        ] {
+            let mut next = 51;
+            let mut hit = |visible, d, now| contact_damage(kind, visible, d, now, &mut next);
+            assert_eq!(hit(false, 1., 51), None);
+            assert_eq!(hit(true, limit, 51), None);
+            assert_eq!(hit(true, limit - 0.01, 51), Some(damage));
+            assert_eq!(hit(true, 1., 70), None);
+            assert_eq!(hit(true, 1., 71), Some(damage));
+        }
+        for kind in [Sheep, Deer] {
+            let mut next = 0;
+            assert_eq!(contact_damage(kind, true, 1., 51, &mut next), None);
+            assert_eq!(next, 0);
+        }
+    }
+
+    #[test]
+    fn a_blocked_escape_uses_a_clear_diagonal_before_a_side_exit() {
+        let pos = [3., 64., -2.];
+        let goal = [13., 64., -2.];
+        let route = |open: fn(f64, f64) -> bool| {
+            clear_route(pos, goal, 1., |start, [x, y, z]| {
+                assert_eq!(start, [3., 64.9, -2.]);
+                assert_eq!(y, start[1]);
+                assert!(((x - 3.).hypot(z + 2.) - 4.).abs() < 1e-9);
+                open(x, z)
+            })
+        };
+        assert_eq!(route(|_, _| true), goal);
+        assert_eq!(route(|_, _| false), goal);
+        let [x, y, z] = route(|_, z| z > -2.);
+        assert!((x - 6.6).abs() < 1e-9 && y == 64. && (z - 2.8).abs() < 1e-9);
+        assert_eq!(route(|x, _| x <= 3.), [3., 64., -8.]);
+        assert_eq!(route(|x, z| x <= 3. && z > -2.), [3., 64., 4.]);
+        let west = clear_route(pos, [3., 64., 8.], -1., |_, end| end[2] <= -2.);
+        assert_eq!(west, [-3., 64., -2.]);
     }
 }

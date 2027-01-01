@@ -51,31 +51,43 @@ impl Task {
             return Some(());
         }
         let eye = e.eye_position(h)?;
-        let aim = self.aim(pos);
-        let height = eye[1] - from[1];
-        let [dx, dz] = [aim[0] - from[0], aim[2] - from[2]];
-        let distance = dx.hypot(dz);
-        if distance > 6. || distance < 0.01 {
-            return None;
-        }
         let border = l.world_border(h)?;
-        let to = self.destination(from, pos, |a, b| {
-            safe(h, l, e, border, a, b).unwrap_or(false)
-        })?;
-        let eyes = [to[0], to[1] + height, to[2]];
-        let hit = l.clip(h, eyes, aim, ClipBlock::Outline, ClipFluid::None)?;
-        if hit.miss || hit.block != pos || hit.world_border {
-            return None;
-        }
-        let yaw = (-dx).atan2(dz).to_degrees() as f32;
-        let pitch = (eyes[1] - aim[1])
-            .atan2((aim[0] - to[0]).hypot(aim[2] - to[2]))
-            .to_degrees() as f32;
-        if !e.teleport_to(h, to, Some([yaw, pitch])) {
+        let (to, rotation) = self.alignment(
+            from,
+            eye[1],
+            pos,
+            |a, b| clear_on_level(h, l, e, border, a, b).unwrap_or(false),
+            |eyes, aim| l.clip(h, eyes, aim, ClipBlock::Outline, ClipFluid::None),
+        )?;
+        if !e.teleport_to(h, to, Some(rotation)) {
             return None;
         }
         let _ = e.set_velocity(h, [0.; 3]);
         Some(())
+    }
+
+    fn alignment(
+        self,
+        from: Point,
+        eye_y: f64,
+        pos: Pos,
+        clear: impl FnMut(Point, Point) -> bool,
+        clip: impl FnOnce(Point, Point) -> Option<ClipHit>,
+    ) -> Option<(Point, [f32; 2])> {
+        let to = self.destination(from, pos, clear)?;
+        let aim = self.aim(pos);
+        // The entire approach stays on the player's current floor.
+        let eyes = [to[0], eye_y, to[2]];
+        let hit = clip(eyes, aim)?;
+        if hit.miss || hit.block != pos || hit.world_border {
+            return None;
+        }
+        let [dx, dz] = [aim[0] - from[0], aim[2] - from[2]];
+        let yaw = (-dx).atan2(dz).to_degrees() as f32;
+        let pitch = (eyes[1] - aim[1])
+            .atan2((aim[0] - to[0]).hypot(aim[2] - to[2]))
+            .to_degrees() as f32;
+        Some((to, [yaw, pitch]))
     }
 
     fn destination(
@@ -91,7 +103,7 @@ impl Task {
             Self::Drill => 1.,
             Self::Chop => 1.6,
         };
-        if distance <= radius {
+        if distance <= radius || distance > 6. {
             return None;
         }
         let end = [
@@ -115,13 +127,46 @@ impl Task {
     }
 }
 
-fn safe(
+fn clear_on_level(
     h: &dyn ServerHost,
     l: LevelRef,
     e: EntityRef,
     border: [f64; 4],
     a: Point,
     b: Point,
+) -> Option<bool> {
+    safe(
+        border,
+        a,
+        b,
+        |bounds| l.has_collisions(h, bounds),
+        |low, high| {
+            for other in l.entities_in(h, low, high)? {
+                if other.id() != e.id()
+                    && other.is_alive(h)?
+                    && other.kind(h)?.id(h) != "minecraft:item"
+                {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        },
+        |cell| {
+            let fluid = l.fluid_height(h, cell)? as f64;
+            Some((l.block_state(h, cell)?.block().id(h), fluid))
+        },
+    )
+}
+
+// Check the swept body, support under the destination and hazards at
+// foot or head level independently of the level's collision backend.
+fn safe(
+    border: [f64; 4],
+    a: Point,
+    b: Point,
+    collides: impl Fn([f64; 6]) -> Option<bool>,
+    occupied: impl FnOnce(Point, Point) -> Option<bool>,
+    read: impl Fn(Pos) -> Option<(String, f64)>,
 ) -> Option<bool> {
     let y = b[1];
     let x0 = a[0].min(b[0]) - 0.3;
@@ -132,32 +177,23 @@ fn safe(
         || z0 < border[1]
         || x1 > border[2]
         || z1 > border[3]
-        || l.has_collisions(h, [x0, y + 0.0001, z0, x1, y + 1.8, z1])?
-        || !l.has_collisions(
-            h,
-            [
-                b[0] - 0.01,
-                y - 0.03,
-                b[2] - 0.01,
-                b[0] + 0.01,
-                y,
-                b[2] + 0.01,
-            ],
-        )?
+        || collides([x0, y + 0.0001, z0, x1, y + 1.8, z1])?
+        || !collides([
+            b[0] - 0.01,
+            y - 0.03,
+            b[2] - 0.01,
+            b[0] + 0.01,
+            y,
+            b[2] + 0.01,
+        ])?
+        || occupied([x0, y, z0], [x1, y + 1.8, z1])?
     {
         return Some(false);
-    }
-    for other in l.entities_in(h, [x0, y, z0], [x1, y + 1.8, z1])? {
-        if other.id() != e.id() && other.is_alive(h)? && other.kind(h)?.id(h) != "minecraft:item" {
-            return Some(false);
-        }
     }
     for x in x0.floor() as i32..=x1.floor() as i32 {
         for z in z0.floor() as i32..=z1.floor() as i32 {
             for by in (y - 0.01).floor() as i32..=(y + 1.799).floor() as i32 {
-                let cell = [x, by, z];
-                let fluid = l.fluid_height(h, cell)? as f64;
-                let id = l.block_state(h, cell)?.block().id(h);
+                let (id, fluid) = read([x, by, z])?;
                 if matches!(
                     id.as_str(),
                     "minecraft:fire"
@@ -184,46 +220,4 @@ fn safe(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use Task::*;
-    #[test]
-    fn approach_keeps_direction_and_stops_in_reach() {
-        let from = [3.5, 64., 4.5];
-        for (task, pos, radius) in [(Drill, [0, 64, 0], 1.), (Chop, [0, 65, 0], 1.6)] {
-            let end = task
-                .destination(from, pos, |a, b| {
-                    assert_eq!(b[1], 64.);
-                    assert!((a[0] - b[0]).hypot(a[2] - b[2]) <= 0.1250001);
-                    true
-                })
-                .unwrap();
-            assert!((end[0] - 0.5 - radius * 0.6).abs() < 1e-8);
-            assert!((end[2] - 0.5 - radius * 0.8).abs() < 1e-8);
-            assert!(task.close(end, pos));
-            assert!(!task.close(from, pos));
-        }
-    }
-
-    #[test]
-    fn no_jump_across_a_gap_or_up_to_a_high_target() {
-        for task in [Chop, Drill] {
-            let from = [0.5, 10., 4.5];
-            assert_eq!(
-                task.destination(from, [0, 10, 0], |_, b| b[2].floor() != 3.),
-                None
-            );
-            assert_eq!(task.destination(from, [0, 13, 0], |_, _| true), None);
-        }
-    }
-
-    #[test]
-    fn reach_is_measured_to_the_centre_and_includes_the_edge() {
-        let pos = [0, 5, 0];
-        assert!(Chop.close([0.5, 5., 2.5], pos));
-        assert!(!Chop.close([0.5, 5., 2.51], pos));
-        assert!(Drill.close([0.5, 5., 1.5], pos));
-        assert!(!Drill.close([0.5, 5., 1.51], pos));
-        assert!(!Drill.close([0.5, 6., 1.5], pos));
-    }
-}
+mod tests;

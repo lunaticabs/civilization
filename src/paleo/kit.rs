@@ -13,6 +13,7 @@ pub fn armor(name: &str) -> Option<(&'static str, i32, f64, &'static str)> {
 pub(super) const STORED: &str = "civilization:contents";
 pub(super) const UNTIL: &str = "civilization:burn_until";
 const BRAND: &str = "civilization:burning_stick";
+const BRAND_TICKS: i64 = 600;
 const NEEDLE: &str = "civilization:bone_needle";
 const POUCH: &str = "civilization:hide_pouch";
 const SPEAR_BAG: &str = "civilization:spear_bag";
@@ -55,9 +56,12 @@ pub fn heat(id: &str, sneak: bool) -> Option<&'static str> {
     })
 }
 pub fn heated(h: &dyn Host, l: LevelRef, id: &str) -> Option<ItemStack> {
+    heated_at(h, id, || l.game_time(h))
+}
+fn heated_at(h: &dyn Host, id: &str, time: impl FnOnce() -> Option<i64>) -> Option<ItemStack> {
     let mut s = stack(h, id, 1)?;
     if id == BRAND {
-        patch(&mut s, [(UNTIL, Tag::Long(l.game_time(h)? + 600))])?;
+        patch(&mut s, [(UNTIL, Tag::Long(time()? + BRAND_TICKS))])?;
     }
     Some(s)
 }
@@ -83,7 +87,7 @@ fn burn(h: &mut dyn ServerHost, e: &InventoryTickEvent) -> Option<()> {
         let _ = p.action_bar(h, tr("action.civilization.ember_out"));
     } else if deadline.is_none() {
         let mut s = e.stack.clone();
-        patch(&mut s, [(UNTIL, Tag::Long(now + 600))])?;
+        patch(&mut s, [(UNTIL, Tag::Long(now + BRAND_TICKS))])?;
         p.set_inventory_slot(h, slot, Some(s)).ok()?;
     }
     Some(())
@@ -150,22 +154,50 @@ fn pack(h: &mut dyn ServerHost, p: PlayerRef, e: &UseItemEvent) -> Option<()> {
     if p.is_spectator(h)? {
         return None;
     }
-    let living = LivingRef::new(p.entity());
-    let other = if e.hand == Hand::Main {
-        Hand::Off
-    } else {
-        Hand::Main
+    let sneaking = p.entity().is_shift_key_down(h)?;
+    let (n, max) = transfer(h, e, sneaking, |h, item| {
+        p.give_stack(h, item).map_err(|_| ())
+    })?;
+    let _ = p.action_bar(
+        h,
+        Text::translate("tooltip.civilization.bag", vec![number(n), number(max)]),
+    );
+    Some(())
+}
+
+fn transfer(
+    h: &mut dyn ServerHost,
+    e: &UseItemEvent,
+    sneaking: bool,
+    deliver: impl FnOnce(&mut dyn ServerHost, ItemStack) -> Result<(), ()>,
+) -> Option<(usize, usize)> {
+    let carrier = ItemPlace::PlayerHand {
+        player: e.player,
+        hand: e.hand,
     };
-    let mut bag = living.hand_item(h, e.hand)?;
-    if &bag != e.stack {
+    let other = ItemPlace::PlayerHand {
+        player: e.player,
+        hand: if e.hand == Hand::Main {
+            Hand::Off
+        } else {
+            Hand::Main
+        },
+    };
+    let mut bag = carrier.stack(h)?;
+    if &bag != e.stack || bag.count() != 1 {
         return None;
     }
     let id = bag.item().id(h);
     let max = capacity(&id)?;
     let mut stored = contents(&bag)?;
-    let held = living.hand_item(h, other);
-    let mut withdrawing = None;
-    if held.is_none() || p.entity().is_shift_key_down(h)? {
+    let deposit = other.stack(h).filter(|_| !sneaking);
+    let withdrawal = if let Some(input) = &deposit {
+        if !accepts(&id, &input.item().id(h)) || stored.len() >= max {
+            return None;
+        }
+        stored.push(Tag::Compound(input.to_saved_nbt(h)?));
+        None
+    } else {
         let Tag::Compound(tag) = stored.pop()? else {
             return None;
         };
@@ -173,33 +205,27 @@ fn pack(h: &mut dyn ServerHost, p: PlayerRef, e: &UseItemEvent) -> Option<()> {
         if !accepts(&id, &saved.item().id(h)) {
             return None;
         }
-        withdrawing = Some(saved);
-    } else {
-        let input = held.as_ref()?;
-        if !accepts(&id, &input.item().id(h)) || stored.len() >= max {
-            return None;
-        }
-        stored.push(Tag::Compound(input.to_saved_nbt(h)?));
-    }
+        Some(saved)
+    };
     let n = stored.len();
     patch(&mut bag, [(STORED, Tag::List(stored))])?;
-    if withdrawing.is_none() && living.set_hand_item(h, other, None) != Ok(true) {
-        return None;
-    }
-    if living.set_hand_item(h, e.hand, Some(bag)) != Ok(true) {
-        if withdrawing.is_none() {
-            let _ = living.set_hand_item(h, other, held);
+    // Direct equipment writes are final even inside a transaction. Use
+    // item places so a refused bag edit or delivery rolls back both hands.
+    h.transaction(|h, tx| {
+        if let Some(input) = deposit
+            && other.extract(h, tx, &ItemResource::of(&input), input.count()) != input.count()
+        {
+            return Err(());
         }
-        return None;
-    }
-    if let Some(s) = withdrawing {
-        give(h, p, s);
-    }
-    let _ = p.action_bar(
-        h,
-        Text::translate("tooltip.civilization.bag", vec![number(n), number(max)]),
-    );
-    Some(())
+        if !carrier.edit(h, tx, |current| *current = bag) {
+            return Err(());
+        }
+        if let Some(item) = withdrawal {
+            deliver(h, item)?;
+        }
+        Ok((n, max))
+    })
+    .ok()
 }
 pub fn tooltip(h: &dyn ClientHost, e: &mut ItemTooltipEvent) {
     haft::tooltip(e);
@@ -255,6 +281,9 @@ pub fn tooltip(h: &dyn ClientHost, e: &mut ItemTooltipEvent) {
         }
     }
 }
+#[cfg(test)]
+mod tests;
+
 #[test]
 fn containers_are_specialised_and_cannot_nest() {
     assert_eq!(capacity(basket::ID), None);

@@ -48,10 +48,10 @@ fn receive_input(msg: Input, ctx: &mut dyn IPayloadContext) -> Result<(), String
     let player = ctx.player().map_err(|e| format!("{e:?}"))?;
     let host = ctx.server_host().map_err(|e| format!("{e:?}"))?;
     let current = ACTIVE_KNAPPERS.lock().unwrap().get(&player.uuid()).copied();
-    if let Some((pos, token)) = current {
-        if token == msg.session {
-            strike(host, player, pos, (!msg.close).then_some(msg.cursor));
-        }
+    if let Some((pos, token)) = current
+        && token == msg.session
+    {
+        strike(host, player, pos, (!msg.close).then_some(msg.cursor));
     }
     Ok(())
 }
@@ -122,36 +122,43 @@ fn update(host: &mut dyn ClientHost, msg: View) {
         send(host, msg.session, None);
         return;
     }
-    let mut panel = PANEL.lock().unwrap();
+    let close = apply_view(&mut PANEL.lock().unwrap(), msg, || host.millis());
+    if close {
+        host.mod_screen_close(MOD);
+    }
+}
+
+// Return true only if this message closed the current session. Screen
+// callbacks can re-enter the mod and must run after releasing the lock.
+fn apply_view(panel: &mut Option<Panel>, msg: View, now: impl FnOnce() -> u64) -> bool {
     if !msg.open && panel.as_ref().map(|p| p.view.session) != Some(msg.session) {
-        return;
+        return false;
     }
     if !msg.active {
         *panel = None;
-        drop(panel);
-        host.mod_screen_close(MOD);
-        return;
+        return true;
     }
     let mut next = Panel {
         correction: 0.,
-        received: host.millis(),
+        received: now(),
         pending: None,
         displayed: msg.cursor,
         view: msg,
     };
-    if !next.view.open {
-        if let Some(old) = panel.take() {
-            // Ease small sync errors away over four ticks, including across the wrap.
-            let previous = old.cursor_at(next.received);
-            let error = (previous - next.view.cursor as f32 + 1000.).rem_euclid(2000.) - 1000.;
-            if error.abs() <= 2. * next.view.step as f32 {
-                next.correction = error;
-            }
-            next.pending = old.pending;
-            next.displayed = old.displayed;
+    if !next.view.open
+        && let Some(old) = panel.take()
+    {
+        // Ease small sync errors away over four ticks, including across the wrap.
+        let previous = old.cursor_at(next.received);
+        let error = (previous - next.view.cursor as f32 + 1000.).rem_euclid(2000.) - 1000.;
+        if error.abs() <= 2. * next.view.step as f32 {
+            next.correction = error;
         }
+        next.pending = old.pending;
+        next.displayed = old.displayed;
     }
     *panel = Some(next);
+    false
 }
 
 fn send(host: &mut dyn ClientHost, session: i64, cursor: Option<i32>) {
@@ -355,25 +362,90 @@ mod tests {
         }
     }
 
+    fn view(cursor: i32) -> View {
+        View {
+            session: 1,
+            open: false,
+            active: true,
+            material: 0,
+            target: 0,
+            progress: 0,
+            flaws: 0,
+            center: 500,
+            width: 200,
+            cursor,
+            step: 38,
+            feedback: String::new(),
+            remaining: 0,
+            cooldown: 0,
+        }
+    }
+
+    #[test]
+    fn only_a_current_update_preserves_the_click_and_eases_small_errors() {
+        for (old, cursor, shown) in [
+            (1990, 10, 1990.),
+            (10, 1990, 10.),
+            (76, 0, 76.),
+            (77, 0, 0.),
+        ] {
+            let mut panel = None;
+            assert!(!apply_view(
+                &mut panel,
+                View {
+                    open: true,
+                    ..view(old)
+                },
+                || 100
+            ));
+            panel.as_mut().unwrap().pending = Some(old);
+            assert!(!apply_view(&mut panel, view(cursor), || 100));
+            let current = panel.as_ref().unwrap();
+            assert_eq!(current.cursor_at(100), shown);
+            assert_eq!(current.displayed, old);
+            assert_eq!(current.pending, Some(old));
+            assert_eq!(current.cursor_at(300), ((cursor + 4 * 38) % 2000) as f32);
+
+            assert!(!apply_view(
+                &mut panel,
+                View {
+                    session: 2,
+                    active: false,
+                    ..view(0)
+                },
+                || 101
+            ));
+            assert_eq!(panel.as_ref().unwrap().pending, Some(old));
+            assert!(!apply_view(
+                &mut panel,
+                View {
+                    session: 2,
+                    open: true,
+                    ..view(1)
+                },
+                || 101
+            ));
+            let reopened = panel.as_ref().unwrap();
+            assert_eq!(reopened.pending, None);
+            assert_eq!(reopened.displayed, 1);
+            assert_eq!(reopened.cursor_at(101), 1.);
+            assert!(apply_view(
+                &mut panel,
+                View {
+                    session: 2,
+                    active: false,
+                    ..view(0)
+                },
+                || 102
+            ));
+            assert!(panel.is_none());
+        }
+    }
+
     #[test]
     fn client_moves_between_ticks_and_eases_across_wrap() {
         let panel = Panel {
-            view: View {
-                session: 1,
-                open: false,
-                active: true,
-                material: 0,
-                target: 0,
-                progress: 0,
-                flaws: 0,
-                center: 500,
-                width: 200,
-                cursor: 10,
-                step: 38,
-                feedback: String::new(),
-                remaining: 0,
-                cooldown: 0,
-            },
+            view: view(10),
             received: 100,
             pending: None,
             displayed: 1990,

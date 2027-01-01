@@ -36,11 +36,15 @@ fn saved_items(h: &dyn Host, stack: &ItemStack) -> Option<Vec<(u32, ItemStack)>>
         .collect()
 }
 
-fn pack(h: &dyn Host, be: BlockEntityRef) -> Option<ItemStack> {
+fn unreadable_basket(h: &dyn Host, stack: &ItemStack) -> bool {
+    stack.item().id(h) == ID && saved_items(h, stack).is_none()
+}
+
+fn pack(h: &dyn Host, read: impl Fn(u32) -> Option<Option<ItemStack>>) -> Option<ItemStack> {
     let mut basket = stack(h, ID, 1)?;
     let mut items = vec![];
     for slot in 0..SLOTS {
-        if let Some(item) = be.item_slot(h, slot as u32).ok()? {
+        if let Some(item) = read(slot as u32)? {
             let mut saved = item.to_saved_nbt(h)?;
             saved.insert("Slot".into(), Tag::Byte(slot as i8));
             items.push(Tag::Compound(saved));
@@ -52,6 +56,44 @@ fn pack(h: &dyn Host, be: BlockEntityRef) -> Option<ItemStack> {
     Some(basket)
 }
 
+// Staging the pickup first also makes an overflow drop conditional on the
+// removal succeeding. Both writes must use the same host transaction.
+fn pick_up<H: ServerHost + ?Sized>(
+    h: &mut H,
+    packed: ItemStack,
+    harvest: bool,
+    give: impl FnOnce(&mut H, &Transaction, ItemStack) -> Result<(), ()>,
+    remove: impl FnOnce(&mut H) -> bool,
+) -> bool {
+    h.transaction(|h, tx| {
+        if harvest || data(&packed).is_some() {
+            give(h, tx, packed)?;
+        }
+        remove(h).then_some(()).ok_or(())
+    })
+    .is_ok()
+}
+
+fn restore<H: ServerHost + ?Sized>(
+    h: &mut H,
+    items: Vec<(u32, ItemStack)>,
+    mut write: impl FnMut(&mut H, &Transaction, u32, &ItemStack) -> Result<(), ()>,
+    mut spill: impl FnMut(&mut H, ItemStack),
+) {
+    let restored = h.transaction(|h, tx| {
+        items
+            .iter()
+            .try_for_each(|(slot, stack)| write(h, tx, *slot, stack))
+    });
+    // Placement is already committed. Only return the contents once every
+    // partial slot write has been rolled back.
+    if restored.is_err() {
+        for (_, stack) in items {
+            spill(h, stack);
+        }
+    }
+}
+
 pub fn basket_click(side: HostSide, e: &mut RightClickBlockEvent) -> Option<Flow> {
     let s = e.click.stack?;
     let h: &dyn Host = match &side {
@@ -60,7 +102,7 @@ pub fn basket_click(side: HostSide, e: &mut RightClickBlockEvent) -> Option<Flow
     };
     // Refuse an unreadable old basket on both sides so client prediction
     // doesn't consume the item when the server declines placement.
-    if s.item().id(h) == ID && saved_items(h, s).is_none() {
+    if unreadable_basket(h, s) {
         if let HostSide::Server(server) = side
             && let Some(p) = server.player(e.click.player)
         {
@@ -152,7 +194,10 @@ impl BlockPart for Basket {
     ) -> Option<bool> {
         let p = h.player(e.player)?;
         let level = p.level(h)?;
-        let Some(packed) = h.block_entity(level, e.pos).and_then(|be| pack(h, be)) else {
+        let Some(packed) = h
+            .block_entity(level, e.pos)
+            .and_then(|be| pack(h, |slot| be.item_slot(h, slot).ok()))
+        else {
             return Some(false);
         };
         // Finish the snapshot before the write, and suppress the normal
@@ -161,18 +206,13 @@ impl BlockPart for Basket {
         let flags = BlockUpdateFlags::CLIENTS
             | BlockUpdateFlags::NEIGHBORS
             | BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
-        // Stage the inventory change (or one overflow drop) first. If the
-        // removal fails, the transaction also cancels the pickup.
-        let result = h.transaction(|h, _| {
-            if e.will_harvest || data(&packed).is_some() {
-                p.give_stack(h, packed).map_err(|_| ())?;
-            }
-            if level.set_block(h, e.pos, air, flags) != Ok(true) {
-                return Err(());
-            }
-            Ok(())
-        });
-        Some(result.is_ok())
+        Some(pick_up(
+            h,
+            packed,
+            e.will_harvest,
+            |h, _, stack| p.give_stack(h, stack).map_err(|_| ()),
+            |h| level.set_block(h, e.pos, air, flags) == Ok(true),
+        ))
     }
 
     fn set_placed_by(&self, h: &mut dyn ServerHost, e: &mut SetPlacedByEvent) {
@@ -182,22 +222,21 @@ impl BlockPart for Basket {
         if items.is_empty() {
             return;
         }
-        let restored: Result<(), ()> = h.transaction(|h, tx| {
-            let be = h.block_entity(e.level, e.pos).ok_or(())?;
-            for (slot, stack) in &items {
-                be.set_item_slot(h, tx, *slot, Some(stack.clone()))
-                    .map_err(|_| ())?;
-            }
-            Ok(())
-        });
-        if restored.is_err() {
-            // Placement is already committed. Return the contents if the
-            // destination went away instead of silently consuming them.
-            let [x, y, z] = e.pos.map(|v| f64::from(v) + 0.5);
-            for (_, stack) in items {
+        let be = h.block_entity(e.level, e.pos);
+        let [x, y, z] = e.pos.map(|v| f64::from(v) + 0.5);
+        restore(
+            h,
+            items,
+            |h, tx, slot, stack| {
+                be.ok_or(())?
+                    .set_item_slot(h, tx, slot, Some(stack.clone()))
+                    .map(|_| ())
+                    .map_err(|_| ())
+            },
+            |h, stack| {
                 let _ = e.level.spawn_item(h, x, y, z, stack, 0);
-            }
-        }
+            },
+        );
     }
 }
 #[mod_api::horizon_part]
@@ -221,6 +260,9 @@ impl BlockEntityPart for Basket {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[test]
 fn menu_matches_inventory() {

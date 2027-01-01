@@ -434,3 +434,231 @@ impl Book {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(ids: &[&str]) -> Book {
+        Book {
+            records: ids.iter().map(|&id| (id.to_owned(), 1)).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn field_actions_offer_the_matching_product_without_claiming_mastery() {
+        let knife = "civilization:flint_knife";
+        let bundle = "civilization:firewood_bundle";
+        for (items, topic, product) in [
+            (&[knife][..], "strip", tinder::BARK),
+            (&[STICK, knife], "digging", forage::STICK),
+            (&[HEARTH, "minecraft:porkchop"], "skewer", cooking::SPIT),
+            (&["civilization:tinder_fungus"], "slice", tinder::FLESH),
+            (&[tinder::FLESH], "pound", tinder::AMADOU),
+            (
+                &["civilization:hazelnut"],
+                "nut",
+                "civilization:hazelnut_kernel",
+            ),
+            (
+                &["civilization:roasted_clam"],
+                "eat",
+                "civilization:clam_shell",
+            ),
+            (&[WOOD, CORD], "pack", bundle),
+            (&[bundle], "unpack", WOOD),
+        ] {
+            assert!(
+                seen(items).guides().iter().any(|g| g.topic == topic
+                    && !g.done
+                    && g.recipe().is_some_and(|m| m.outputs[0].has(product))),
+                "{topic} -> {product}"
+            );
+            for &item in items {
+                let mut missing = seen(items);
+                missing.records.remove(item);
+                assert!(
+                    !missing.guides().iter().any(|g| g.topic == topic),
+                    "{topic} without {item}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn digging_clues_retire_individually_and_hardening_requires_heat() {
+        let mut book = seen(&[forage::STICK]);
+        let offered = |book: &Book, topic: &str| book.guides().iter().any(|g| g.topic == topic);
+        assert!(!offered(&book, "cool") && !offered(&book, "harden"));
+        for (topic, find) in [
+            ("dig", "cattail_rhizome"),
+            ("yam", "wild_yam"),
+            ("taro", "wild_taro"),
+            ("clam", "river_clam"),
+        ] {
+            assert!(offered(&book, topic));
+            book.records.insert(format!("civilization:{find}"), 1);
+            assert!(!offered(&book, topic));
+        }
+        book.practice.insert("heat".into());
+        assert!(offered(&book, "cool") && offered(&book, "harden"));
+        book.records.remove(forage::STICK);
+        assert!(!offered(&book, "harden"));
+    }
+
+    #[test]
+    fn field_notes_link_to_the_relevant_resources_even_without_a_recipe() {
+        let book = seen(&[STICK, "other:firewood", "civilization:flint_flake"]);
+        assert_eq!(book.count(), 2);
+        let wood = book
+            .guides()
+            .into_iter()
+            .find(|g| g.topic == "wood")
+            .unwrap();
+        for id in [
+            STICK,
+            WOOD,
+            "civilization:flint_flake",
+            "civilization:obsidian_knife",
+        ] {
+            assert!(wood.related(id), "{id}");
+        }
+        assert!(!wood.related("minecraft:flint"));
+
+        let mut book = Book::default();
+        book.practice.insert("carry".into());
+        let guides = book.guides();
+        for topic in ["bank", "food", "carry", "borrow"] {
+            let g = guides.iter().find(|g| g.topic == topic).unwrap();
+            assert!(g.related(HEARTH));
+            assert!(!g.related(WOOD));
+            for id in [tinder::AMADOU, tinder::PUNK] {
+                assert_eq!(g.related(id), matches!(topic, "carry" | "borrow"));
+            }
+        }
+    }
+
+    #[test]
+    fn fire_leads_use_independent_evidence_and_never_grant_mastery() {
+        for (ids, expected) in [
+            (&[HEARTH][..], &["ignite"][..]),
+            (&[BOARD], &["drill"]),
+            (&[BOW], &["drill"]),
+            (&[CORD, WOOD, STICK], &[]),
+            (&[HEARTH, CORD, WOOD], &["ignite"]),
+            (&[HEARTH, CORD, WOOD, STICK], &["drill"]),
+            (&[HEARTH, PYRITE], &["spark"]),
+            (&[PYRITE, BOARD], &["spark", "drill"]),
+        ] {
+            let book = seen(ids);
+            assert!(
+                !book.can_drill(),
+                "a lead is not the full drill kit: {ids:?}"
+            );
+            let topics: Vec<_> = book
+                .guides()
+                .into_iter()
+                .filter(|g| g.skill == Some(Skill::Fire))
+                .map(|g| {
+                    assert!(!g.done);
+                    g.topic
+                })
+                .collect();
+            assert_eq!(topics, expected, "{ids:?}");
+        }
+        assert!(seen(&[BOARD, BOW]).can_drill());
+        let mut learned = Book::default();
+        learned.practice.insert("drill".into());
+        assert!(learned.can_drill());
+    }
+
+    #[test]
+    fn a_new_shape_gets_one_question_but_proven_shapes_and_materials_keep_their_own_routes() {
+        assert!(!seen(&["minecraft:flint"]).can_knap());
+        assert!(!seen(&["civilization:quartzite_pebble"]).can_knap());
+        let mut book = seen(&[
+            "minecraft:flint",
+            "civilization:obsidian_shard",
+            "civilization:basalt_chunk",
+        ]);
+        assert!(book.can_knap());
+        book.records.insert("civilization:flint_flake".into(), 2);
+        book.records
+            .insert("civilization:flint_spearhead".into(), 2);
+        let guides = book.guides();
+        let count = |topic, done| {
+            guides
+                .iter()
+                .filter(|g| g.topic == topic && g.done == done)
+                .count()
+        };
+        assert_eq!(count("knap", true), 1);
+        assert_eq!(count("knap", false), 2);
+        assert_eq!(count("shape", true), 1);
+        assert_eq!(count("shape", false), 1);
+        assert!(
+            guides
+                .iter()
+                .any(|g| g.topic == "shape" && g.done && g.related("civilization:flint_spearhead"))
+        );
+    }
+
+    #[test]
+    fn butchery_credits_only_the_yields_seen_by_a_player_who_practiced_it() {
+        let bone = "civilization:bone";
+        let mut book = seen(&["civilization:carcass", "civilization:flint_knife", bone]);
+        let yields = || methods().iter().filter(|m| m.action == "butcher");
+        assert!(yields().all(|m| !book.completed(m)));
+        book.practice.insert("butcher".into());
+        for recipe in yields() {
+            let obtained = recipe.outputs[0].has(bone);
+            assert_eq!(book.completed(recipe), obtained);
+            assert_eq!(book.published(recipe), obtained);
+        }
+    }
+
+    #[test]
+    fn seeing_the_cooking_setup_allows_a_preview_but_only_practice_teaches_the_method() {
+        for recipe in methods().iter().filter(|m| m.cooking()) {
+            let raw = &recipe.inputs[0].ids[0];
+            let mut setup = seen(&[raw]);
+            assert!(!setup.can_demo(recipe));
+            if let Some(tool) = recipe.inputs.get(2) {
+                setup.records.insert(tool.ids[0].clone(), 1);
+            } else {
+                setup.practice.insert("heat".into());
+            }
+            assert!(setup.can_demo(recipe) && !setup.completed(recipe));
+            let mut learned = seen(&[raw]);
+            learned
+                .practice
+                .insert(format!("{}/{}", recipe.action, recipe.outputs[0].ids[0]));
+            assert!(learned.can_demo(recipe) && learned.completed(recipe));
+            assert!(learned.heat() && !learned.published(recipe));
+        }
+    }
+
+    #[test]
+    fn a_cooking_lesson_needs_the_raw_food_and_publishing_needs_even_the_byproduct() {
+        let recipe = methods()
+            .iter()
+            .find(|m| m.cooking() && m.inputs[0].has("civilization:pine_cone"))
+            .unwrap();
+        let mut book = seen(&[HEARTH]);
+        let product = &recipe.outputs[0].ids[0];
+        book.practice.insert(format!("{}/{product}", recipe.action));
+        book.records.insert(product.clone(), 2);
+        assert!(book.completed(recipe));
+        assert!(!book.can_demo(recipe));
+        for group in &recipe.inputs {
+            book.records.insert(group.ids[0].clone(), 1);
+        }
+        assert!(book.can_demo(recipe));
+        assert!(!book.published(recipe));
+        book.records.insert(cooking::CONE.into(), 1);
+        assert!(book.published(recipe));
+        book.practice.clear();
+        assert!(!book.published(recipe));
+    }
+}

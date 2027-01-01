@@ -7,7 +7,7 @@ mod recipes;
 pub(super) enum Lesson {
     Stone,
     Fire,
-    Recipe(usize),
+    Method(usize),
 }
 #[derive(Clone, Copy)]
 pub(super) enum Control {
@@ -43,7 +43,7 @@ impl Player {
             last: None,
             paused: false,
             yaw: match lesson {
-                Lesson::Recipe(i) if methods()[i].cooking() => 155.,
+                Lesson::Method(i) if methods()[i].cooking() => 155.,
                 _ => -24.,
             },
             pitch: 27.,
@@ -136,7 +136,7 @@ impl Player {
             p.hits.push((r, act(Control::Seek(i))));
         }
         let ids = match self.lesson {
-            Lesson::Recipe(i) => recipes::icons(&methods()[i]),
+            Lesson::Method(i) => recipes::icons(&methods()[i]),
             Lesson::Stone => {
                 let stone = self.stone.as_ref().unwrap();
                 let result = stone.method.outputs[0].ids[0].as_str();
@@ -206,8 +206,8 @@ impl Lesson {
         match self {
             Self::Stone => "knap",
             Self::Fire => "drill",
-            Self::Recipe(i) if methods()[i].cooking() => "cook",
-            Self::Recipe(_) => "demo.harden",
+            Self::Method(i) if methods()[i].cooking() => "cook",
+            Self::Method(_) => "demo.harden",
         }
     }
 }
@@ -270,7 +270,7 @@ impl Journal {
             "hits" if full || self.book.can_knap() => Some(Lesson::Stone),
             "drill" if full || self.book.can_drill() => Some(Lesson::Fire),
             _ if m.hearth_demo() && (self.book.can_demo(m) || (full && !m.cooking())) => {
-                g.method.map(Lesson::Recipe)
+                g.method.map(Lesson::Method)
             }
             _ => None,
         }
@@ -305,7 +305,7 @@ impl Journal {
             if let Some((i, _)) =
                 group.min_by_key(|(_, m)| !current.is_some_and(|c| std::ptr::eq(*m, c)))
             {
-                out.push(Lesson::Recipe(i));
+                out.push(Lesson::Method(i));
             }
         }
         if (all || self.book.can_knap())
@@ -322,7 +322,7 @@ impl Journal {
         // the scene must obey the same rules as opening it from the journal.
 
         let permitted = if let Some(view) = &self.player {
-            matches!(lesson,Lesson::Recipe(i) if view.allowed.contains(&i))
+            matches!(lesson,Lesson::Method(i) if view.allowed.contains(&i))
         } else if self.nav.tab == Tab::Clues {
             self.guides
                 .get(self.nav.guide)
@@ -446,6 +446,33 @@ mod discovery_tests {
     }
 
     #[test]
+    fn tinder_preview_prefers_known_fluff_and_the_catalog_uses_the_default() {
+        let mut j = journal(&[]);
+        assert!(!j.use_nest());
+        j.book.records.insert(crate::hearth::NEST.into(), 1);
+        assert!(j.use_nest());
+        j.nav.tab = Tab::All;
+        assert!(!j.use_nest());
+        j.nav.tab = Tab::Mine;
+        j.book.records.insert(crate::tinder::FLUFF.into(), 1);
+        assert!(!j.use_nest());
+    }
+
+    #[test]
+    fn reviewing_a_specific_flake_shows_the_selected_hammer() {
+        let flake = "civilization:obsidian_flake";
+        let mut j = journal(&[]);
+        j.nav.tab = Tab::All;
+        j.select(index(flake), false);
+        for (i, id) in j.choices()[0].inputs[1].ids.iter().enumerate() {
+            j.alternatives[1] = i;
+            let sample = j.stone_sample().unwrap();
+            assert!(sample.method.outputs[0].has(flake));
+            assert_eq!(sample.hammer, id);
+        }
+    }
+
+    #[test]
     fn a_shape_answer_and_its_review_use_the_actual_blank_and_hit_count() {
         let raw = "civilization:basalt_chunk";
         let flake = "civilization:basalt_flake";
@@ -482,7 +509,7 @@ mod discovery_tests {
         assert!(view.lesson.recipe().unwrap().inputs[0].has("minecraft:porkchop"));
         assert_eq!(view.lesson.key(), "spit");
         for (i, m) in methods().iter().enumerate().filter(|(_, m)| m.cooking()) {
-            j.apply(Action::Demo(Lesson::Recipe(i)), false);
+            j.apply(Action::Demo(Lesson::Method(i)), false);
             assert!(j.player.as_ref().unwrap().lesson == lesson, "{}", m.action);
         }
         j.demo_key("escape");

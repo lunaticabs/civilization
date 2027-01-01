@@ -16,11 +16,17 @@ endif
 MODE = --creative
 ARGS = --resources "$(RESOURCES)" --world "$(WORLD)" --game-dir "$(GAME_DIR)" --home "$(GAME_DIR)" $(MODE) $(GAME_ARGS)
 MODS := target/dev/standalone
+PACKAGE := target/dev/package
+CONTROL := $(VERSIONS)/$(BASE)/horizon-ctl
+NATIVE_CLIENT := $(CURDIR)/target/horizon-mod/native/$(shell echo "$(SDK_BUILD)" | cut -c1-12)/run/horizon-client
+VISUAL_PYTHON ?= uv run --isolated --python 3.12 --with pillow==12.2.0 python
+MUTANTS_VERSION := 27.1.0
+MUTANTS_JOBS ?= 3
 
-.PHONY: sdk help run survival build release pack install-pack test check smoke verify setup runtime native prepare
+.PHONY: sdk help run test-world survival build release pack install-pack test test-module test-integration test-game test-multiplayer test-visual clippy install-mutants mutants mutants-all check smoke verify setup runtime native prepare
 .NOTPARALLEL:
 help:
-	@echo 'make prepare | setup | survival | run | build | release | pack | install-pack | test | check | smoke | verify'
+	@echo 'make prepare | setup | survival | run | test-world | build | release | pack | install-pack | test | test-module | test-integration | test-game | test-multiplayer | test-visual | clippy | install-mutants | mutants | mutants-all | check | smoke | verify'
 
 prepare:
 	horizon-launcher prepare --version "$(BASE)"
@@ -32,8 +38,17 @@ runtime:
 run: runtime
 	cargo horizon-mod run -- $(ARGS)
 
-build:
-	cargo horizon-mod build
+test-world: WORLD := Test-$(shell date +%Y%m%d-%H%M%S)
+test-world: runtime
+	python3 scripts/flat_world.py "$(RESOURCES)" "$(GAME_DIR)" "$(WORLD)" $(filter --game-tests,$(GAME_ARGS))
+	cargo horizon-mod run -- $(ARGS)
+
+build: sdk
+	python3 scripts/native_stage.py "$(PACKAGE)"
+	@mkdir -p "$(PACKAGE)/.horizon/sdk" target/horizon-mod
+	@rsync -a --delete .horizon/sdk/ "$(PACKAGE)/.horizon/sdk/"
+	cd "$(PACKAGE)" && cargo horizon-mod build
+	cp "$(PACKAGE)/target/horizon-mod/civilization.hmod" target/horizon-mod/
 
 # Local single-mod candidate. No upload, credentials, or change to a player profile.
 release: check test build
@@ -49,7 +64,41 @@ sdk:
 	@test -f .horizon/sdk/build && grep -q "$$(cat .horizon/sdk/build)" horizon-mod.toml || cargo horizon-mod check
 
 test: sdk
-	RUSTFLAGS="$(RUSTFLAGS) --cfg horizon_testing" cargo test --features horizon-mod-api/testing
+	cargo test
+
+test-module: sdk
+	cargo test --lib module_tests::
+
+test-integration: sdk
+	cargo test --lib integration_tests::
+
+test-game: sdk
+	python3 scripts/game_tests.py "$(CONTROL)" "$(GAME_TEST)"
+
+test-multiplayer: sdk
+	python3 scripts/multiplayer_tests.py "$(CONTROL)" "$(NATIVE_CLIENT)" "$(RESOURCES)"
+
+test-visual: sdk
+	$(VISUAL_PYTHON) scripts/visual_tests.py "$(CONTROL)" "$(SCENE)"
+
+clippy: sdk
+	cargo clippy --locked --all-targets -- -D warnings
+
+install-mutants:
+	cargo install --locked --version $(MUTANTS_VERSION) cargo-mutants
+
+# Copy only build inputs. The ignored .horizon directory contains both the
+# required SDK and local game saves, which must stay out of worker copies.
+mutants: MUTANTS_CONFIG := --config "$(CURDIR)/scripts/mutants.conf"
+mutants mutants-all: sdk
+	@cargo mutants --version >/dev/null 2>&1 || { echo 'Run make install-mutants first'; exit 1; }
+	@set -eu; \
+	tree=$$(mktemp -d); trap 'rm -rf "$$tree"' EXIT; \
+	cp -R Cargo.toml Cargo.lock horizon-mod.toml src assets data "$$tree/"; \
+	mkdir "$$tree/.horizon"; ln -s "$(CURDIR)/.horizon/sdk" "$$tree/.horizon/sdk"; \
+	CARGO_PROFILE_TEST_DEBUG=0 cargo mutants --dir "$$tree" $(MUTANTS_CONFIG) \
+	    --output "$(CURDIR)/target/$@" --jobs $(MUTANTS_JOBS) \
+	    --cargo-arg=--locked --cargo-arg=--lib --minimum-test-timeout 10 $(MUTANTS_ARGS)
 
 check:
 	cargo horizon-mod check
@@ -59,9 +108,8 @@ setup:
 	$(MAKE) native TRUST=--trust-native-code
 
 VERSION = python3 scripts/native_version.py "$(INSTANCE)" "$(VERSIONS)" "$(SDK_BUILD)"
-native:
-	@mkdir -p "$(MODS)/civilization"
-	rsync -a --delete Cargo.toml Cargo.lock horizon-mod.toml LICENSE README.md icon.png assets data src "$(MODS)/civilization/"
+native: sdk
+	python3 scripts/native_stage.py "$(MODS)/civilization"
 	horizon-launcher native-build "$(CURDIR)/$(MODS)" --instance $(INSTANCE) --version "$(BASE)" $(TRUST)
 
 	@$(VERSION)
@@ -73,6 +121,6 @@ survival: runtime native
 	@build=$$($(VERSION)) && "$(VERSIONS)/$$build/horizon-client" $(ARGS)
 
 smoke:
-	python3 scripts/smoke.py "$(VERSIONS)/$(BASE)/horizon-ctl"
+	python3 -u scripts/smoke.py "$(CONTROL)"
 
-verify: check test pack smoke
+verify: check clippy test test-game test-multiplayer test-visual pack smoke

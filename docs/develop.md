@@ -6,12 +6,22 @@
 | --- | --- |
 | `make survival` | 启动器按当前源码构建，进入持久生存存档 |
 | `make run` | 用官方 `cargo horizon-mod run` 启动独立的创造模式开发世界 |
+| `make test-world` | 直接新建超平坦测试世界，默认以时间命名，草地上站立高度为 Y=69 |
 | `CIVILIZATION_JOURNAL_DEBUG=1 make run` | 在三个玩家页签旁加上「完整图鉴」，方便核对全部条目、配方和推演 |
 | `make native` | 构建并核对 26.4.1 开发实例，不进入游戏 |
 | `make check` | 检查 API、资源引用及打包规则 |
-| `make test` | 运行 Rust 测试，核对手记、物品和配方 |
+| `make test` | 运行全套 Rust 测试，含模块、集成与资源检查 |
+| `make test-module` | 无界面验证单个玩法模块的连续操作 |
+| `make test-integration` | 无界面验证跨模块流程、多人交互与内存重载 |
+| `make test-game` | 运行[真实引擎测试](game-testing.md)，覆盖 GameTest、客户端交互和跨进程读档 |
+| `make test-multiplayer` | 启动两个本机客户端，检查共享战利品、篮子同步、石核互斥和断线释放 |
+| `make test-visual` | 自动检查体感条、火塘和中英文手记的实际渲染画面 |
+| `make clippy` | 对全部本地目标执行严格 Clippy 检查 |
+| `make install-mutants` | 安装锁定版本的 cargo-mutants |
+| `make mutants` | 运行重点玩法规则的[变异测试](mutation-testing.md) |
+| `make mutants-all` | 运行全仓变异测试，可用 `MUTANTS_ARGS` 指定文件或分片 |
 | `make smoke` | 在六个临时世界中验证手记、合成、狩猎、捕鱼、储物、照明、岩厦、体感、过夜与存档 |
-| `make verify` | 完成检查、单元测试、打包和游戏测试 |
+| `make verify` | 依次运行 SDK 检查、Clippy、Rust 测试、真实引擎交互、双客户端并发、渲染检查、打包试装和六组实机回归 |
 | `make build` | 输出 `target/horizon-mod/civilization.hmod` |
 | `make release` | 在本地准备单模组的发行文件和 Horizon 上架材料，并在临时实例试装 |
 | `make pack` | 生成原生模组和 Horizon 整合包，用临时本地注册表验证安装 |
@@ -19,7 +29,9 @@
 
 ## 发布单个原生模组
 
-运行 `make release`。查看 `target/publish/0.2.0/preview.md`、`release.md` 和 `submission.md`。命令会检查源码、运行单元测试、编译原生库、生成单模组索引，并在独立临时目录里创建实例和安装模组。它不会发布、写入日常使用的实例、授予原生代码权限或启动游戏。
+构建使用 `make build`。`make native` 与 `make build` 共用[运行时清单生成脚本](../scripts/native_stage.py)。启动器 0.2.112 会检查开发依赖里的 SDK 特性，直接使用开发清单会因 `testing` 报 `E_NATIVE_FEATURES`。脚本在暂存副本中移除 `[dev-dependencies]`，让 Cargo 离线更新锁文件副本，根目录的开发清单和锁文件保持不变。第一次在新机器上构建时如缺少缓存，先运行 `cargo fetch --locked`。打包和发布检查会对照运行时清单及锁文件核对产物。
+
+运行 `make release`。查看 `target/publish/0.2.0/preview.md`、`release.md` 和 `submission.md`。命令会检查源码、运行全套 Rust 测试、编译原生库、生成单模组索引，并在独立临时目录里创建实例和安装模组。它不会发布、写入日常使用的实例、授予原生代码权限或启动游戏。
 
 公开前核对作者、许可证、资源来源和提交声明。准备公开的代码应与打包时完全一致，包括未跟踪的新文件。按[官方发布指南](https://playhorizon.dev/docs/publish-a-mod)，把 `civilization-0.2.0.hmod` 作为 `v0.2.0` 的 GitHub Release 附件。输出目录下的 `registry/` 仅用于本地试装，只包含本次版本。更新时从 [horizon-rust/horizon-mods](https://github.com/horizon-rust/horizon-mods) 最新的 `main` 分支建立新分支，把生成的 `[[versions]]` 段放在 `mods/civilization.toml` 已有版本之前，原样保留历史记录。按需同步简介和截图，再用 `submission.md` 填写更新 PR，附上公开附件的下载链接。若正式发布时间变化，同步调整条目的 `published` 日期。已公开的版本不能替换文件。
 
@@ -62,6 +74,8 @@ Horizon 0.2.112 中，直接单击左栏的 **Civilization Pack** 会跳到「�
 
 `make run` 使用独立游戏目录 `.horizon/dev/26.4.1/base`，默认进入 `Civilization-Dev`。它会跨重启保留，删除 `.horizon` 前注意备份。还可指定世界和额外客户端参数。
 
+开新测试世界默认用 `make test-world`。也可以用 `make test-world WORLD=Wolf-Test-01` 指定新名字。启动前会读取当前游戏的超平坦预设，增加 129 层石头以沿用测试坐标，关闭结构生成。新生成的区块同样平坦。已有同名存档不会被改写，继续游玩时用 `make run WORLD=Wolf-Test-01`。
+
 ```sh
 make run WORLD=Kitchen GAME_ARGS="--render-distance 6"
 ```
@@ -76,13 +90,13 @@ make run WORLD=Kitchen GAME_ARGS="--render-distance 6"
 2. 运行 `rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown`。该版打包工具会按版本名查找 Rust。然后运行 `make check` 获取 SDK。只做单模组开发可直接运行 `make run`。
 3. 运行前先审阅原生模组源码。首次运行 `make setup` 会创建或复用 `Civilization 2641` 并向启动器传入 `--trust-native-code`。原生模组以当前用户权限运行，启动器会记住信任。之后运行 `make survival` 即可。
 
-如果刚安装 Nightly，运行 `make prepare` 准备资源。如果客户端报 `isn't registered in .../run-leases`，在 `make setup` 后用下面的官方命令启动一次基础版本，停在主菜单并正常退出，随后再用 Make 启动构建版本。不要在基础版本打开模组世界。
+如果刚安装 Nightly，运行 `make prepare` 准备资源。如果客户端报 `isn't registered in .../run-leases`，在 `make setup` 后用已登录的官方启动器运行一次基础版本。下面的命令在主菜单离屏渲染五帧后自动退出，不打开模组世界。随后再用 Make 启动构建版本。
 
 ```sh
-horizon-launcher play --instance civilization-2641 --version nightly-2026-12-29-fbf1ec3
+horizon-launcher play --instance civilization-2641 --version nightly-2026-12-29-fbf1ec3 --arg=--offscreen --arg=--frames --arg=5
 ```
 
-默认从 macOS 的 Horizon 版本目录匹配项目提交。可通过 `VERSIONS` 指定版本目录、`BASE` 指定版本名称、`RESOURCES` 指定包含 `horizon-resources.json` 的绝对路径。联调和自动化测试需要该版本对应的 `horizon-client` 和 `horizon-ctl`。
+默认从 macOS 的 Horizon 版本目录匹配项目提交。可通过 `VERSIONS` 指定版本目录、`BASE` 指定版本名称、`RESOURCES` 指定包含 `horizon-resources.json` 的绝对路径。联调和实机测试需要该版本对应的 `horizon-client` 和 `horizon-ctl`。
 
 ## 后续升级
 
@@ -92,13 +106,23 @@ horizon-launcher play --instance civilization-2641 --version nightly-2026-12-29-
 
 ## 自动化测试
 
-- `make test` 仅为测试进程打开 SDK 的 `testing` 特性。添加物品时检查 `src/journal/catalog.rs` 中的 `entries()` 是否已收录，补齐两份语言文件。物品按索引顺序平铺，无需设置分类。调整普通配方时对照 `CRAFTING`，打制次数与烹饪时间由玩法代码直接提供。
+- `make clippy` 把项目警告视为错误。最小 Rust 工具链缺少该组件时，运行 `rustup component add clippy`。改动关键规则后可按[变异测试指南](mutation-testing.md)检查新增测试是否能发现故意引入的错误。
+- [无界面测试指南](headless-testing.md)说明了 Horizon 提供的测试工具、项目补齐的部分和场景示例。`make test-module` 检查模块内的状态变化，`make test-integration` 检查多个模块如何传递物品与进度。这两个命令都不需要图形会话、游戏资源或存档。
+- `make test` 先确认 SDK 已就绪，再执行 `cargo test`。SDK 的 `testing` 特性由开发依赖启用。已有 SDK 时可直接用 `cargo test journal::ui::transfer` 检查自动填充，或用 `cargo test -- --test-threads=1` 串行复查。玩法规则、存档与资源测试的边界见[单元测试评审](unit-test-review.md)。
+- `cargo test --lib -- hearth::bundling paleo::basket paleo::kit wildlife::hunt::carcass` 可集中复查物品事务。短操作序列由 `src/lib.rs` 的 `test_sequences` 确定性枚举，断言保留失败输入。手记布局测试按屏幕位置和可见范围检查点击区域，可用 `cargo test journal::ui::tests` 单独运行。
+- 添加物品时检查 `src/journal/catalog.rs` 中的 `entries()` 是否已收录，补齐两份语言文件。物品按索引顺序平铺，无需设置分类。调整普通配方时对照 `CRAFTING`，打制次数与烹饪时间由玩法代码直接提供。调整烹饪规则时同步核对[烹饪表](hearth-cooking.md)和 `src/hearth/cooking.rs` 测试中的 `MENU`。
 - 玩家可见的文字放在 `assets/civilization/lang/{zh_cn,en_us}.json`。服务端用 `Text::translate` 传递翻译键与参数，客户端按当前语言显示。两份文件的显示条目及占位符应一致。拼音仅供中文搜索使用。
-- `make smoke` 需要图形会话，按顺序启动六次游戏。`camp` 和 `wildlife` 使用离屏渲染，其他测试期间让窗口保持可见，避免手动操作。每次启动都使用独立的临时游戏目录和控制套接字，日志和截图保存在 `target/dev/smoke/`。
+- [真实引擎测试](game-testing.md)使用离屏客户端和独立超平坦存档。`make test-game GAME_TEST=--list` 列出用例，`make test-game GAME_TEST=wood` 只检查柴捆的服务端交互。
+- `make test-multiplayer` 需要允许本机回环连接。`make test-visual` 和 `make verify` 默认用 uv 准备 Python 3.12 和 Pillow 12.2.0，也可以通过 `VISUAL_PYTHON` 指定已安装 Pillow 的解释器。[并发与画面测试说明](game-testing.md#双客户端并发)列出了检查项和报告位置。
+- `make smoke` 需要图形设备，按顺序启动六次离屏游戏。先运行 `survival`，便于尽早发现启动器的构建和资源注册问题。每次启动都使用独立的临时游戏目录和控制套接字，日志和截图保存在 `target/dev/smoke/`。
 - `src/journal/ui.rs` 统一计算手记窗口边界。`ui/grid.rs` 以行为单位记录滚动位置，只绘制可见物品，点击范围与裁切区域一致。搜索框和 `ui/discoveries.rs` 中的详情独立于滚动区域。`ui/tests.rs` 检查三种尺寸下的窗口、滚动边界、拖动、点击区域和返回定位。
 - `notes` 关闭调试入口，从空手记开始检查科技树灰色节点、回车和纵向拖动。随后在同一行从燧石切换到植物纤维，返回并查找未知条目，使用已知锤石推演打制，从线索搓绳。在全局图上缩放、拖动、点击搓绳并返回，复位后再进入装柄做法并合成石刀。对照 `notes-pan.png` 和 `notes-map-return.png` 可检查视角是否保留。最后检查火塘推演的食材范围，读取存档，确认只有搓绳和装柄两次实际操作写入做法记录。
 - `paleo` 在生存模式下验证三种钩具、选饵、收线时机、钓线遮挡和浅水叉鱼，读取存档确认垂钓与叉捕分别记入手记。对照 `paleo-fishing.png` 和 `paleo-bite.png` 检查浮漂和咬钩提示。还会验证投矛、持刀分割、战利品只取不放、编织篮原格保存、防水胶、行走时的火把照明、油脂灯续燃、雨中过夜和野兽避火。单独运行方法见[旧石器野外指南](hunting.md#本地验收)。
 - `wildlife` 在平地测试同一具尸体被抢食与重新打开后的数量、狼群折损、剑齿虎潜行与轻重伤反应、棕熊警告、七种动物的残血避战和退路受阻时的绕行。原牛起初背对玩家，测试检查它能否转身蓄力，并在玩家侧移后保持原来的冲撞朝向和路线。白天还会追赶冲撞后逃开的野猪，并在恐狼和斑鬣狗的轻伤自卫期结束后分别停步、追赶，核对它们是否回身反击。鳄鱼测试记录前 20 刻的游动距离，检查主动上岸、受击后从两格深的水里爬上一格高岸追咬和脱战回水。
+- [恐狼](dire-wolf-ai.md)的实机测试会让白天的狼背对玩家出场，检查它能否转身朝向玩家、抬头小步倒退、跟随玩家横移转头，以及见火后加速逃跑。夜间试探时把玩家移到侧墙后，检查狼是否继续前往原目击点。
+- 同伴感知测试分别检查白天一只狼受伤后另外两只是否都开始试探，以及夜间只有一只看得见玩家时，墙后的狼是否会靠近报告地点。Rust 测试固定各自的随机输入，验证同一条消息能引出两只进攻、一只撤退的不同决定。
+- 跟撤测试只给头狼造成 8 点环境伤害，检查两只满血同伴是否也会撤离。在狼群与玩家之间竖墙，确认头狼停步。撤墙后检查它是否继续跑过 40 格，直到约 128 格时脱离视线。该场景使用 10 区块视距。手动复现可用 `make test-world GAME_ARGS="--render-distance 10"`。
+- 三狼场景先检查队形展开、旺火驱赶和封火后仍看得见玩家时的持续逃离。另一场用手持火把把三只狼从不同方向赶开，切到创造模式后检查原来的两只同伴是否主动回到头狼身边。移除头狼后，将幸存者分开 20 格检查接任。再把跟随者打到 7/20 血，检查它能否逃离攻击者、在失去目标后归队，以及绕过挡在它与头狼之间的玩家。
 - `python3 scripts/smoke.py /path/to/horizon-ctl river` 单独运行天然河岸测试。它用种子 237 生成世界，保留河道、草丛、碎石和砂砾坡。八条路线用固定站位，第九次在弯岸边退边跳。每次在水里召唤一只鳄鱼，由生存模式的玩家打掉它 1 点生命，验证它离水追上玩家并咬中。各次的坐标和生命值保存在 `target/dev/smoke/river-*.json`。
 - `camp` 使用种子 237 的自然地形。在 (151, 116, 121) 检查岩厦净高、顶盖和原生守洞棕熊，确认火塘让同一头熊从洞口撤离，玩家能在原地度过雨夜。再用可控的环境检查减速、雨披、露天湿垫、封火、隔墙、中途熄火、炭火过夜、高处穿毛皮和存档。最后在同一片露天平地切换六个群系，对照 `camp-plains.png`、`camp-forest.png`、`camp-taiga.png`、`camp-snowy_plains.png`、`camp-jungle.png` 和 `camp-desert.png` 的体感读数。
 - `camp-settled.png` 在测试角色达到 12 级、经验条部分填充时拍摄。检查画面里没有绿色经验条和等级数字。对照 `camp-cold.png`、`camp-mild.png` 和 `camp-hot.png`，确认横条两端与饱食度图标对齐，数字固定在横条右侧，白线从蓝端经过中点移向红端。

@@ -153,10 +153,9 @@ pub fn blocks(e: &mut BlocksEvent) {
     b.collision_shapes = Some(shapes);
     e.blocks.push(b);
 }
-pub fn register(r: &mut dyn Registrar) {
-    let block = r.block_key(HEARTH);
-    let _ = KEYS.set(Keys {
-        block,
+fn resolve_keys(r: &mut dyn Registrar) -> Keys {
+    Keys {
+        block: r.block_key(HEARTH),
         loose: r.block_key(loose::ID),
         wood: r.item_key(WOOD),
         cord: r.item_key(crate::tools::FIBER_CORD_ID),
@@ -175,7 +174,11 @@ pub fn register(r: &mut dyn Registrar) {
         drill_smoke: r.particle_key("minecraft:smoke"),
         spark: r.particle_key("civilization:strike_spark"),
         smoke: r.particle_key("minecraft:campfire_cosy_smoke"),
-    });
+    }
+}
+
+pub fn register(r: &mut dyn Registrar) {
+    let _ = KEYS.set(resolve_keys(r));
     bow::register(r);
     ember::register(r);
     bundling::register(r);
@@ -361,6 +364,18 @@ impl Fire {
         }
     }
 
+    fn toggle_bank(&mut self) -> bool {
+        if self.fuel == 0 || self.heat < HOT {
+            return false;
+        }
+        self.banked = !self.banked;
+        true
+    }
+
+    fn take_ash(&mut self) -> Option<i32> {
+        (self.stage() == "ash" && self.kitchen.empty()).then(|| std::mem::take(&mut self.ash))
+    }
+
     fn strike(&mut self, speed: i32) -> bool {
         let rate = match self.tinder {
             Tinder::Fluff => 2,
@@ -422,8 +437,11 @@ impl Fire {
     }
 }
 // The journal and the level use the same emission point, cadence and particle.
-pub(crate) fn smoke(heat: i32, [x, y, z]: [i32; 3]) -> Option<(i64, SceneParticle)> {
-    let k = KEYS.get()?;
+pub(crate) fn smoke(heat: i32, pos: [i32; 3]) -> Option<(i64, SceneParticle)> {
+    Some(smoke_at(KEYS.get()?, heat, pos))
+}
+
+fn smoke_at(k: &Keys, heat: i32, [x, y, z]: [i32; 3]) -> (i64, SceneParticle) {
     let (period, key) = if heat < HOT {
         (5, k.smoke)
     } else if heat >= STEADY {
@@ -431,14 +449,14 @@ pub(crate) fn smoke(heat: i32, [x, y, z]: [i32; 3]) -> Option<(i64, SceneParticl
     } else {
         (22, k.smoke)
     };
-    Some((
+    (
         period,
         SceneParticle::new(
             ParticleOptions::simple(key),
             [x as f64 + 0.5, y as f64 + 0.34, z as f64 + 0.5],
             [0., 0.065, 0.],
         ),
-    ))
+    )
 }
 
 pub(crate) fn drill_smoke() -> Option<ParticleOptions> {
@@ -522,26 +540,35 @@ impl BlockEntityPart for Hearth {
         e: &mut PreRemoveSideEffectsEvent,
     ) {
         let Some(k) = KEYS.get() else { return };
-        let f = Fire::read(&e.entity.nbt);
-        f.kitchen.drops(k, e.drops);
-        if let Some(stack) = bundling::bundle(k.bundle, f.groups) {
-            e.drops.push(stack);
+        Fire::read(&e.entity.nbt).drops(k, e.drops);
+    }
+}
+
+impl Fire {
+    fn drops(&self, k: &Keys, drops: &mut Vec<ItemStack>) {
+        self.kitchen.drops(k, drops);
+        if let Some(stack) = bundling::bundle(k.bundle, self.groups) {
+            drops.push(stack);
         }
-        if let Some(key) = f.tinder.key(k) {
-            e.drops.push(ItemStack::of(key));
+        if let Some(key) = self.tinder.key(k) {
+            drops.push(ItemStack::of(key));
         }
-        for (key, mut n, cap) in [
-            (k.wood, f.wood, 8),
-            (k.bark, f.bark as i32, 1),
-            (k.ash, f.ash, 64),
+        for (key, n, cap) in [
+            (k.wood, self.wood, bundling::STACK),
+            (k.bark, self.bark as i32, 1),
+            (k.ash, self.ash, 64),
         ] {
-            while n > 0 {
-                e.drops
-                    .push(ItemStack::new(key, n.min(cap) as u32).unwrap());
-                n -= cap;
-            }
+            drops.extend(stacks(key, n, cap));
         }
     }
+}
+
+// Breaking a hearth and collecting materials by hand must both account
+// for the last, possibly partial, stack.
+fn stacks(key: ItemKey, count: i32, cap: u32) -> impl Iterator<Item = ItemStack> {
+    (0..count).step_by(cap as usize).map(move |sent| {
+        ItemStack::new(key, ((count - sent) as u32).min(cap)).expect("positive remainder")
+    })
 }
 
 fn climate(h: &dyn ServerHost, l: LevelRef, [x, y, z]: [i32; 3]) -> (&'static str, i32) {
@@ -549,18 +576,31 @@ fn climate(h: &dyn ServerHost, l: LevelRef, [x, y, z]: [i32; 3]) -> (&'static st
     if crate::paleo::raining(h, l, above) == Some(true) {
         return ("action.civilization.climate.rain", 0);
     }
-    let biome = l.biome_at(h, above).unwrap_or_default();
+    ignition_site(
+        [x, y, z],
+        &l.biome_at(h, above).unwrap_or_default(),
+        |at| {
+            l.block_state(h, at)
+                .is_some_and(|s| s.block().id(h) == "minecraft:water")
+        },
+        || l.can_see_sky(h, above) == Some(false) || crate::paleo::covered(h, l, above),
+    )
+}
+
+fn ignition_site(
+    [x, y, z]: [i32; 3],
+    biome: &str,
+    water: impl Fn([i32; 3]) -> bool,
+    covered: impl FnOnce() -> bool,
+) -> (&'static str, i32) {
     if biome.contains("swamp")
-        || [[1, 0], [-1, 0], [0, 1], [0, -1]].iter().any(|[dx, dz]| {
-            [y, y - 1].iter().any(|&a| {
-                l.block_state(h, [x + dx, a, z + dz])
-                    .is_some_and(|s| s.block().id(h) == "minecraft:water")
-            })
-        })
+        || [[1, 0], [-1, 0], [0, 1], [0, -1]]
+            .iter()
+            .any(|[dx, dz]| [y, y - 1].iter().any(|&a| water([x + dx, a, z + dz])))
     {
         return ("action.civilization.climate.damp", 1);
     }
-    if l.can_see_sky(h, above) == Some(false) || crate::paleo::covered(h, l, above) {
+    if covered() {
         return ("action.civilization.climate.cover", 4);
     }
     if ["desert", "badlands", "savanna"]
@@ -570,6 +610,86 @@ fn climate(h: &dyn ServerHost, l: LevelRef, [x, y, z]: [i32; 3]) -> (&'static st
         return ("action.civilization.climate.dry", 4);
     }
     ("action.civilization.climate.open", 2)
+}
+
+#[derive(Debug, PartialEq)]
+enum PileAction {
+    TakeBundle(u8),
+    TakeStack { return_cord: bool },
+    StoreStack,
+    Hint,
+}
+
+#[derive(Debug, PartialEq)]
+enum Kindling {
+    Wood(i32),
+    Tinder,
+    Bark,
+}
+
+impl Fire {
+    // The rope belongs to the pile until the last stack is taken or the
+    // entire bundle returns to the player. Partial stacks stay in hand.
+    fn use_pile(&mut self, id: &str, count: u32, sneak: bool) -> Option<PileAction> {
+        if self.groups == 0 {
+            return None;
+        }
+        Some(if id.is_empty() && sneak {
+            PileAction::TakeBundle(std::mem::take(&mut self.groups))
+        } else if id.is_empty() {
+            self.groups -= 1;
+            PileAction::TakeStack {
+                return_cord: self.groups == 0,
+            }
+        } else if id == WOOD && count == bundling::STACK && self.groups < bundling::MAX {
+            self.groups += 1;
+            PileAction::StoreStack
+        } else {
+            PileAction::Hint
+        })
+    }
+
+    // Fuel is accepted in whole items. Wood revives the flames above
+    // steady coals, while an empty cone only extends the burn time.
+    fn top_up(&mut self, id: &str) -> bool {
+        let extra = match id {
+            WOOD => UNIT,
+            cooking::CONE => UNIT / 7,
+            _ => return false,
+        };
+        if self.fuel == 0 || self.fuel > 8 * UNIT - extra {
+            return false;
+        }
+        self.fuel += extra;
+        if id == WOOD {
+            self.heat = self.heat.min(HOT);
+        }
+        true
+    }
+
+    fn prepare_unlit(&mut self, id: &str, count: u32, sneak: bool) -> Option<Kindling> {
+        if id == WOOD && self.wood < 8 {
+            let n = if sneak { count as i32 } else { 1 };
+            let n = n.min(8 - self.wood);
+            self.wood += n;
+            return Some(Kindling::Wood(n));
+        }
+        if id == BARK && self.tinder != Tinder::None && !self.bark {
+            self.bark = true;
+            return Some(Kindling::Bark);
+        }
+        if self.tinder != Tinder::None || !(1..=8).contains(&self.wood) {
+            return None;
+        }
+        self.tinder = match id {
+            FLUFF => Tinder::Fluff,
+            PUNK => Tinder::Punk,
+            AMADOU => Tinder::Amadou,
+            NEST => Tinder::Nest,
+            _ => return None,
+        };
+        Some(Kindling::Tinder)
+    }
 }
 
 fn place(
@@ -617,7 +737,13 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
         return None;
     }
     let k = KEYS.get()?;
-    let p = h.player(e.click.player)?;
+    // A connectionless player has a handle only for the duration of its
+    // action. UUID lookup alone sees only players connected to the server.
+    let p = h
+        .players()
+        .acting_player()
+        .filter(|p| p.uuid() == e.click.player)
+        .or_else(|| h.player(e.click.player))?;
     let l = p.level(h)?;
     let pos = e.click.pos;
     if p.is_spectator(h)? || !p.may_interact(h, pos)? {
@@ -706,31 +832,33 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
         let rack = f.kitchen.rack();
         let (weather, speed) = climate(h, l, pos);
         let mut remove = false;
-        msg = if f.groups > 0 {
-            if id.is_empty() && sneak {
-                pickup = Some(bundling::bundle(k.bundle, f.groups)?);
-                f.groups = 0;
-                remove = true;
-                tr("action.civilization.bundle.taken")
-            } else if id.is_empty() {
-                output = Some((k.wood, 8));
-                f.groups -= 1;
-                remove = f.groups == 0;
-                return_cord = remove;
-                if remove {
-                    tr("action.civilization.bundle.empty")
-                } else {
-                    Text::translate("action.civilization.bundle.left", vec![number(f.groups)])
+        let count = e.click.stack.map_or(0, ItemStack::count);
+        msg = if let Some(action) = f.use_pile(id, count, sneak) {
+            remove = f.groups == 0;
+            match action {
+                PileAction::TakeBundle(n) => {
+                    pickup = Some(bundling::bundle(k.bundle, n)?);
+                    tr("action.civilization.bundle.taken")
                 }
-            } else if id == WOOD && e.click.stack?.count() == 8 && f.groups < bundling::MAX {
-                consume = 8;
-                f.groups += 1;
-                Text::translate("action.civilization.bundle.stacks", vec![number(f.groups)])
-            } else {
-                Text::translate("action.civilization.bundle.hint", vec![number(f.groups)])
+                PileAction::TakeStack { return_cord: last } => {
+                    output = Some((k.wood, bundling::STACK as i32));
+                    return_cord = last;
+                    if last {
+                        tr("action.civilization.bundle.empty")
+                    } else {
+                        Text::translate("action.civilization.bundle.left", vec![number(f.groups)])
+                    }
+                }
+                PileAction::StoreStack => {
+                    consume = bundling::STACK as i32;
+                    Text::translate("action.civilization.bundle.stacks", vec![number(f.groups)])
+                }
+                PileAction::Hint => {
+                    Text::translate("action.civilization.bundle.hint", vec![number(f.groups)])
+                }
             }
         } else if let Some(action) = f.cook(
-            k,
+            |id| k.kitchen_item(id),
             id,
             std::array::from_fn(|i| (e.click.hit.point[i] - pos[i] as f64) as f32),
             sneak,
@@ -739,9 +867,7 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             consume = action.consume;
             cooked_by = action.cooked_by;
             pickup = action.pickup;
-            if pickup.as_ref().is_some_and(|s| {
-                Some(s.item()) == crate::forage::cooked_key("civilization:pine_cone")
-            }) {
+            if action.empty_cone {
                 output = Some((k.cone, 1));
             }
             action.message
@@ -762,7 +888,7 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             }
         } else if f.fuel > 0 && !f.banked && id == crate::forage::STICK {
             consume = 1;
-            pickup = Some(crate::forage::harden(e.click.stack?)?);
+            pickup = Some(crate::forage::harden(h, e.click.stack?)?);
             tr("action.civilization.hearth.hardened")
         } else if f.fuel > 0 && ember_end.is_none() && matches!(id, PUNK | AMADOU) {
             if ember::wet(h, p, l) {
@@ -775,23 +901,9 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
                 Text::translate("action.civilization.hearth.carry", vec![number(seconds)])
             }
         } else if f.fuel > 0 {
-            let top_up = match id {
-                WOOD => UNIT,
-                cooking::CONE => UNIT / 7,
-                _ => 0,
-            };
-            if top_up > 0 && f.fuel <= 8 * UNIT - top_up {
-                f.fuel += top_up;
-                if id == WOOD {
-                    f.heat = f.heat.min(HOT);
-                }
-                consume = 1;
-            }
-            if id.is_empty() && sneak && f.heat >= HOT {
-                f.banked = !f.banked;
-                if f.banked {
-                    practice = Some("bank");
-                }
+            consume = i32::from(f.top_up(id));
+            if id.is_empty() && sneak && f.toggle_bank() && f.banked {
+                practice = Some("bank");
             }
             f.status(weather)
         } else if f.residual > 0 {
@@ -801,11 +913,10 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             )
         } else if f.ash > 0 && !f.kitchen.empty() {
             tr("action.civilization.hearth.clear")
-        } else if f.ash > 0 {
-            output = Some((k.ash, f.ash));
+        } else if let Some(ash) = f.take_ash() {
+            output = Some((k.ash, ash));
             practice = Some("cool");
             remove = true;
-            f.ash = 0;
             tr("action.civilization.hearth.ash")
         } else if id == crate::paleo::lighting::TORCH && crate::paleo::flame(h, l, e.click.stack?) {
             if speed == 0 {
@@ -841,39 +952,26 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             } else {
                 tr("action.civilization.hearth.need_wood")
             }
-        } else if id == WOOD && f.wood < 8 {
-            let n = if sneak {
-                e.click.stack?.count() as i32
-            } else {
-                1
-            };
-            consume = n.min(8 - f.wood);
-            f.wood += consume;
-            Text::translate(
-                "action.civilization.hearth.fuel",
-                vec![number(f.wood), tr(weather)],
-            )
-        } else if matches!(id, NEST | FLUFF | PUNK | AMADOU)
-            && f.tinder == Tinder::None
-            && (1..=8).contains(&f.wood)
-        {
-            f.tinder = match id {
-                FLUFF => Tinder::Fluff,
-                PUNK => Tinder::Punk,
-                AMADOU => Tinder::Amadou,
-                _ => Tinder::Nest,
-            };
+        } else if let Some(added) = f.prepare_unlit(id, count, sneak) {
             consume = 1;
-            let hint = if f.tinder.sparks() {
-                "action.civilization.hearth.tinder"
-            } else {
-                "action.civilization.hearth.nest"
-            };
-            Text::translate(hint, vec![tr(weather)])
-        } else if id == BARK && f.tinder != Tinder::None && !f.bark {
-            f.bark = true;
-            consume = 1;
-            tr("action.civilization.hearth.bark")
+            match added {
+                Kindling::Wood(n) => {
+                    consume = n;
+                    Text::translate(
+                        "action.civilization.hearth.fuel",
+                        vec![number(f.wood), tr(weather)],
+                    )
+                }
+                Kindling::Tinder => {
+                    let hint = if f.tinder.sparks() {
+                        "action.civilization.hearth.tinder"
+                    } else {
+                        "action.civilization.hearth.nest"
+                    };
+                    Text::translate(hint, vec![tr(weather)])
+                }
+                Kindling::Bark => tr("action.civilization.hearth.bark"),
+            }
         } else if id == bow::BOW {
             Text::translate(
                 "action.civilization.hearth.drill",
@@ -959,14 +1057,11 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
             let _ = l.pop_resource(h, pos, cord);
         }
     }
-    if let Some((key, mut n)) = output {
-        let cap = 8;
-        while n > 0 {
-            let stack = ItemStack::new(key, n.min(cap) as u32)?;
+    if let Some((key, n)) = output {
+        for stack in stacks(key, n, bundling::STACK) {
             if p.give_stack(h, stack.clone()).is_err() {
                 let _ = l.pop_resource(h, pos, stack);
             }
-            n -= cap;
         }
     }
     let _ = p.action_bar(h, msg);
@@ -987,7 +1082,7 @@ fn pioneer(h: &mut dyn ServerHost, p: PlayerRef, l: LevelRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn lit(n: i32) -> Fire {
+    pub(super) fn lit(n: i32) -> Fire {
         let mut f = Fire {
             wood: n,
             tinder: Tinder::Nest,
@@ -998,6 +1093,70 @@ mod tests {
         assert_eq!(f.wood, 0);
         assert_eq!(f.tinder, Tinder::None);
         f
+    }
+
+    #[test]
+    fn recovering_materials_returns_full_stacks_and_only_the_actual_remainder() {
+        let (_, [wood, ash]) = crate::test_items([WOOD, ASH]);
+        let counts = |key, n, cap| {
+            stacks(key, n, cap)
+                .map(|s| {
+                    assert_eq!(s.item(), key);
+                    s.count()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(counts(wood, 0, 8).is_empty());
+        assert_eq!(counts(wood, 7, 8), [7]);
+        assert_eq!(counts(wood, 8, 8), [8]);
+        assert_eq!(counts(wood, 9, 8), [8, 1]);
+        assert_eq!(counts(wood, 32, 8), [8, 8, 8, 8]);
+        assert_eq!(counts(ash, 130, 64), [64, 64, 2]);
+    }
+
+    #[test]
+    fn weather_and_banking_preserve_wood_accounting_across_reloads() {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Dry,
+            Rain,
+            Bank,
+        }
+        use Step::*;
+        // One piece burns for 105 seconds. A partially burnt piece still
+        // belongs to the fuel, and becomes one ash only when fully consumed.
+        let unit = 105 * 20 * 10;
+        crate::test_sequences(&[Dry, Rain, Bank], 4, |steps| {
+            for pieces in 1..=8 {
+                let mut fire = lit(pieces);
+                for step in steps {
+                    let initial = fire.fuel;
+                    if matches!(step, Bank) && fire.heat >= HOT {
+                        fire.banked = !fire.banked;
+                    }
+                    // Cross ignition, steady flame and exhaustion at different
+                    // offsets, including fractions of a tick after banking.
+                    let ticks = match step {
+                        Dry => 601,
+                        Rain => 527,
+                        Bank => 13,
+                    };
+                    for _ in 0..ticks {
+                        fire.tick(matches!(step, Rain));
+                    }
+                    assert!((0..=initial).contains(&fire.fuel), "{pieces}, {steps:?}");
+                    assert_eq!(
+                        fire.ash + (fire.fuel + unit - 1) / unit,
+                        pieces,
+                        "{steps:?}"
+                    );
+                    assert!(!fire.banked || fire.fuel > 0, "{steps:?}");
+                    let loaded = Fire::read(&fire.save());
+                    assert_eq!(loaded, fire, "{pieces}, {steps:?}");
+                    fire = loaded;
+                }
+            }
+        });
     }
 
     #[test]
@@ -1015,6 +1174,63 @@ mod tests {
             }
             assert!(text.contains("100%") && text.contains("4200"), "{text}");
             assert_eq!(text.matches('%').count(), 1);
+        }
+    }
+
+    #[test]
+    fn the_status_only_offers_banking_once_the_flame_is_hot() {
+        let lang = crate::lang::tests::Language::load("en_us");
+        let hint = tr("action.civilization.hearth.bank").render(&lang);
+        let mut fire = lit(4);
+        let mut time = 0;
+        // Seconds since ignition, displayed stage, remaining fuel in seconds.
+        for (elapsed, label, left) in [(15, "small", 405), (30, "roaring", 390), (75, "coals", 345)]
+        {
+            for _ in time..elapsed * 20 {
+                fire.tick(false);
+            }
+            time = elapsed * 20;
+            let status = fire
+                .status("action.civilization.climate.open")
+                .render(&lang);
+            assert!(
+                status.contains(&tr(&format!("action.civilization.hearth.{label}")).render(&lang)),
+                "{status}"
+            );
+            assert_eq!(status.contains(&hint), elapsed >= 30, "{status}");
+            assert!(status.contains(&format!("{left}s")), "{status}");
+            assert!(
+                status.contains(if elapsed < 30 { "50%" } else { "100%" }),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn ash_only_becomes_collectable_after_45_seconds_or_one_quarter_as_long_in_rain() {
+        for (rain, cooling_ticks) in [(false, 900), (true, 225)] {
+            let mut fire = lit(1);
+            for _ in 0..105 * 20 {
+                fire.tick(false);
+            }
+            for _ in 1..cooling_ticks {
+                fire.tick(rain);
+            }
+            fire = Fire::read(&fire.save());
+            assert_eq!(fire.take_ash(), None);
+            fire.tick(rain);
+            assert_eq!(fire.take_ash(), Some(1));
+            assert_eq!(fire.take_ash(), None);
+        }
+    }
+
+    #[test]
+    fn stale_wood_in_a_saved_pile_burning_hearth_or_ash_cannot_be_lit_again() {
+        for key in ["groups", "fuel", "ash"] {
+            let data = Compound::from([("wood".into(), Tag::Int(4)), (key.into(), Tag::Int(1))]);
+            let mut fire = Fire::read(&data);
+            assert_eq!(fire.light_from_ember(PUNK), None, "{key}");
+            assert_eq!(fire, Fire::read(&data));
         }
     }
 
@@ -1048,6 +1264,22 @@ mod tests {
         assert_eq!(f.light_from_ember(FLUFF), Some(HOT));
         assert_eq!(f.stage(), "small");
     }
+    #[test]
+    fn strikes_before_adding_fuel_do_not_shorten_ignition() {
+        let mut fire = Fire {
+            tinder: Tinder::Fluff,
+            ..Fire::default()
+        };
+        for _ in 0..9 {
+            assert!(!fire.strike(2));
+        }
+        fire = Fire::read(&fire.save());
+        assert_eq!(fire.prepare_unlit(WOOD, 1, false), Some(Kindling::Wood(1)));
+        for attempt in 1..=10 {
+            assert_eq!(fire.strike(2), attempt == 10);
+        }
+    }
+
     #[test]
     fn strike_tinder_routes_and_moisture() {
         for (tinder, strikes) in [
@@ -1191,3 +1423,9 @@ mod tests {
         assert_eq!(stack_limit("minecraft:oak_planks"), None);
     }
 }
+
+#[cfg(test)]
+mod headless;
+
+#[cfg(test)]
+mod module_tests;

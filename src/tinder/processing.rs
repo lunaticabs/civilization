@@ -115,3 +115,114 @@ impl CraftingRecipeKind for Crush {
         Some(rem)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cutting_uses_the_flakes_own_limit_and_breaks_on_the_last_use() {
+        let (host, [key]) = crate::test_items([crate::tools::FLAKE_IDS[0]]);
+        for (limit, damage, after) in [
+            (None, 2, Some(3)),
+            (Some(0), 2, Some(3)),
+            (Some(0), 3, None),
+            (Some(-1), 2, Some(3)),
+            (Some(2), 1, None),
+            (Some(6), 3, Some(4)),
+        ] {
+            let mut tool = ItemStack::of(key);
+            if let Some(n) = limit {
+                tool.apply_components(&Compound::from([(
+                    "minecraft:max_damage".into(),
+                    Tag::Int(n),
+                )]))
+                .unwrap();
+            }
+            tool.set_damage(damage);
+            let mut returned = None;
+            Cutter(4).crafting_remainder(
+                &host,
+                &mut CraftingRemainderEvent {
+                    stack: &tool,
+                    remainder: &mut returned,
+                },
+            );
+            let expected = after.map(|wear| {
+                tool.set_damage(wear);
+                tool
+            });
+            assert_eq!(returned, expected, "limit {limit:?}, initial wear {damage}");
+        }
+    }
+
+    fn recipe() -> Crush {
+        crate::test_world::register(|r| Crush {
+            input: r.item_key(FLESH),
+            output: r.item_key(AMADOU),
+            stones: HAMMERSTONES.map(|id| r.item_key(id)),
+        })
+    }
+
+    #[test]
+    fn crushing_returns_one_worn_hammer_to_its_own_slot_until_it_breaks() {
+        let recipe = recipe();
+        for (slot, key) in [(0, recipe.stones[0]), (3, recipe.stones[1])] {
+            let mut hammer = ItemStack::new(key, 3).unwrap();
+            for use_number in 1..=16 {
+                let mut cells = vec![None; 4];
+                cells[slot] = Some(hammer.clone());
+                cells[1] = Some(ItemStack::of(recipe.input));
+                let grid = CraftingGrid::new(2, 2, cells).unwrap();
+                assert!(recipe.matches(&1, grid.clone()));
+                assert_eq!(
+                    recipe.assemble(&1, grid.clone()),
+                    Some(ItemStack::of(recipe.output))
+                );
+                let mut left = recipe.remaining_items(&1, grid).unwrap();
+                if use_number < 16 {
+                    hammer = left[slot].take().unwrap();
+                    assert_eq!(hammer.item(), key);
+                    assert_eq!(hammer.count(), 1);
+                    assert_eq!(hammer.damage(), use_number);
+                    let patch = hammer.components().unwrap().as_nbt();
+                    assert_eq!(
+                        patch.get(&"minecraft:max_damage".into()),
+                        Some(&Tag::Int(16))
+                    );
+                    assert_eq!(
+                        patch.get(&"minecraft:max_stack_size".into()),
+                        Some(&Tag::Int(1))
+                    );
+                }
+                assert_eq!(left, vec![None; 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_crushing_grids_neither_produce_output_nor_claim_a_tool() {
+        let r = recipe();
+        let [a, b] = r.stones;
+        for items in [
+            vec![a],
+            vec![r.input, r.input],
+            vec![a, b],
+            vec![a, r.output],
+            vec![r.output, b],
+            vec![r.input, a, b],
+            vec![r.input, r.output],
+            vec![r.output, r.input],
+        ] {
+            let mut cells = items
+                .into_iter()
+                .map(|k| Some(ItemStack::of(k)))
+                .collect::<Vec<_>>();
+            cells.resize(4, None);
+            let grid = CraftingGrid::new(2, 2, cells).unwrap();
+            assert!(!r.matches(&1, grid.clone()));
+            assert_eq!(r.assemble(&1, grid.clone()), None);
+            assert_eq!(r.remaining_items(&1, grid), None);
+        }
+    }
+}

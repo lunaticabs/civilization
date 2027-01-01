@@ -104,6 +104,24 @@ pub fn register(r: &mut dyn Registrar) {
         r.item_part(key, Ember);
     }
 }
+
+#[derive(Debug, PartialEq)]
+enum Carry {
+    Extinguish,
+    Countdown,
+    Unchanged,
+}
+
+fn carry(end: i64, now: i64, selected: bool, wet: impl FnOnce() -> bool) -> Carry {
+    if now >= end || wet() {
+        Carry::Extinguish
+    } else if selected && (end - now) % 20 == 0 {
+        Carry::Countdown
+    } else {
+        Carry::Unchanged
+    }
+}
+
 struct Ember;
 #[mod_api::horizon_part]
 impl ItemPart for Ember {
@@ -114,17 +132,18 @@ impl ItemPart for Ember {
         };
         let Some(l) = p.level(h) else { return };
         let Some(now) = l.game_time(h) else { return };
-        if now >= end || wet(h, p, l) {
-            let slot = match e.slot {
-                0..=35 => e.slot as u32,
-                -106 => 40,
-                100..=103 => e.slot as u32 - 64,
-                _ => return,
-            };
-            let _ = p.set_inventory_slot(h, slot, residue(e.stack));
-            let _ = p.action_bar(h, tr("action.civilization.ember_out"));
-        } else if e.selected && (end - now) % 20 == 0 {
-            let _ = p.action_bar(h, countdown(end, now));
+        match carry(end, now, e.selected, || wet(h, p, l)) {
+            Carry::Extinguish => {
+                let Some(slot) = crate::paleo::slot(e.slot) else {
+                    return;
+                };
+                let _ = p.set_inventory_slot(h, slot, residue(e.stack));
+                let _ = p.action_bar(h, tr("action.civilization.ember_out"));
+            }
+            Carry::Countdown => {
+                let _ = p.action_bar(h, countdown(end, now));
+            }
+            Carry::Unchanged => {}
         }
     }
     fn on_entity_item_update(
@@ -148,4 +167,55 @@ fn residue(stack: &ItemStack) -> Option<ItemStack> {
     k.tinder[..2]
         .contains(&stack.item())
         .then(|| ItemStack::of(k.ash))
+}
+
+#[test]
+fn borrowing_fire_splits_off_one_piece_and_preserves_its_absolute_expiry_on_reload() {
+    use crate::test_world::{ALICE, TestWorld};
+    let mut w = TestWorld::new(1);
+    w.join(ALICE);
+    w.advance(43);
+    for (slot, id, duration) in [(0, PUNK, 60), (1, AMADOU, 240)] {
+        let mut source = ItemStack::new(w.key(id), 3).unwrap();
+        let tags = Tag::compound([("owner", Tag::Int(17))]);
+        source
+            .apply_components(&Compound::from([(DATA.into(), tags)]))
+            .unwrap();
+        let (ember, seconds) = kindle(&source, w.now, id).unwrap();
+        assert_eq!(seconds, duration);
+        assert_eq!(source.count(), 3);
+        assert_eq!(read_deadline(data(&source).unwrap()), None);
+        w.put(ALICE, slot, ember);
+    }
+    assert!(kindle(&ItemStack::of(w.key(NEST)), w.now, NEST).is_none());
+    w.advance(21);
+    w.reload();
+    let lang = crate::lang::tests::Language::load("en_us");
+    for (slot, id, end, remaining) in [(0, PUNK, 1243, "0:59"), (1, AMADOU, 4843, "3:59")] {
+        let stack = w.slot(ALICE, slot).unwrap();
+        assert_eq!((stack.item(), stack.count()), (w.key(id), 1));
+        let tags = data(stack).unwrap();
+        assert_eq!(tags.get(&"owner".into()), Some(&Tag::Int(17)));
+        assert_eq!(read_deadline(tags), Some(end));
+        assert!(countdown(end, w.now).render(&lang).contains(remaining));
+    }
+}
+
+#[test]
+fn only_the_selected_ember_counts_down_but_all_embers_expire_or_get_wet() {
+    for selected in [true, false] {
+        let update = |now, wet| carry(243, now, selected, || wet);
+        assert_eq!(
+            update(223, false),
+            if selected {
+                Carry::Countdown
+            } else {
+                Carry::Unchanged
+            }
+        );
+        assert_eq!(update(223, true), Carry::Extinguish);
+        assert_eq!(update(242, false), Carry::Unchanged);
+        assert_eq!(update(243, false), Carry::Extinguish);
+        assert_eq!(update(244, false), Carry::Extinguish);
+    }
 }

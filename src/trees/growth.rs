@@ -167,7 +167,7 @@ impl FeatureType for Sprout {
     fn place(&self, c: &mut dyn FeatureContext, p: Pos) -> Result<bool, FeatureError> {
         // TreeGrower already picked the NW origin and removed the four seedlings
         // for a giant. A false result hands restoration back to TreeGrower.
-        let Some(DatapackValue::Text(tree)) = c.config().get("tree") else {
+        let Some(tree) = crate::feature_config::text(c, "tree") else {
             return Ok(false);
         };
         let Some(&form) = FORMS
@@ -354,25 +354,43 @@ impl Request {
         {
             return None;
         }
-        let mut changed = 0;
-        for (i, &s) in next.iter().enumerate() {
-            if l.set_block(h, up(pos, i), s, flags()) != Ok(true) {
-                break;
-            }
-            changed += 1;
-        }
-        if changed == 3
-            && (stage == YOUNG || l.generate_tree(h, pos, &format!("minecraft:{form}")) == Ok(true))
-        {
-            return Some(());
-        }
-        for i in 0..changed {
-            if l.block_state(h, up(pos, i)) == Some(next[i]) {
-                let _ = l.set_block(h, up(pos, i), old[i], flags());
-            }
-        }
-        None
+        replace_column(
+            h,
+            old,
+            next,
+            |h, i, state| l.set_block(h, up(pos, i), state, flags()) == Ok(true),
+            |h, i| l.block_state(h, up(pos, i)),
+            |h| stage == YOUNG || l.generate_tree(h, pos, &format!("minecraft:{form}")) == Ok(true),
+        )
     }
+}
+
+// A generated tree may refuse the site or replace a segment itself. Restore
+// only segments still owned by this growth attempt.
+fn replace_column<H: ?Sized, S: Copy + Eq>(
+    host: &mut H,
+    old: [S; 3],
+    next: [S; 3],
+    mut write: impl FnMut(&mut H, usize, S) -> bool,
+    read: impl Fn(&H, usize) -> Option<S>,
+    grow: impl FnOnce(&mut H) -> bool,
+) -> Option<()> {
+    let mut changed = 0;
+    for (i, &s) in next.iter().enumerate() {
+        if !write(host, i, s) {
+            break;
+        }
+        changed += 1;
+    }
+    if changed == next.len() && grow(host) {
+        return Some(());
+    }
+    for i in 0..changed {
+        if read(host, i) == Some(next[i]) {
+            write(host, i, old[i]);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -458,3 +476,37 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod module_tests {
+    use super::*;
+    #[test]
+    fn oak_progresses_to_a_small_tree_and_can_retry_a_refused_adult_feature() {
+        assert_eq!(
+            redirect("minecraft:oak_sapling", Some("minecraft:oak_bees_005")).as_deref(),
+            Some("civilization:sprout_oak_bees_005")
+        );
+        let young = [YOUNG, YOUNG, "air"];
+        let small = [SMALL; 3];
+        let mut column = young;
+        let write = |c: &mut [&'static str; 3], i: usize, s: &'static str| {
+            c[i] = s;
+            true
+        };
+        let read = |c: &[&'static str; 3], i: usize| Some(c[i]);
+        replace_column(&mut column, young, small, write, read, |_| true).unwrap();
+        assert_eq!(column, small);
+        assert!(replace_column(&mut column, small, ["air"; 3], write, read, |_| false).is_none());
+        assert_eq!(column, small);
+        replace_column(&mut column, small, ["air"; 3], write, read, |c| {
+            assert_eq!(c, &["air"; 3]);
+            *c = ["oak_log"; 3];
+            true
+        })
+        .unwrap();
+        assert_eq!(column, ["oak_log"; 3]);
+    }
+}
+
+#[cfg(test)]
+mod placement_tests;

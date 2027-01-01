@@ -4,6 +4,10 @@ pub(super) fn raw(id: &str) -> bool {
     crate::forage::MEATS.contains(&id)
 }
 
+pub(super) fn in_flame_range(distance: f64) -> bool {
+    distance < 5.5
+}
+
 fn weapon(id: &str) -> bool {
     hunt::SPEARS.contains(&id)
         || id == hunt::HARPOON
@@ -17,42 +21,104 @@ fn weapon(id: &str) -> bool {
         )
 }
 
-fn priority(kind: Species, s: &Scene, mind: &Mind, current: bool, attacker: bool) -> f64 {
-    // When frightened, get away from the closest player even if a more
-    // vulnerable one was the original target.
-    if mind.afraid(s.now) {
-        return s.d;
+pub(super) struct Focus<'a> {
+    pub body: &'a Body,
+    pub locked: bool,
+    pub report: Option<u32>,
+}
+
+impl Focus<'_> {
+    // A committed hunter only needs one target's gear and line of sight.
+    // Keep the other positions for ally counts and reconsider on a new hit.
+    fn keep_target(&self, kind: Species, now: i64, players: &[(PlayerRef, Point, f64)]) -> bool {
+        let body = self.body;
+        self.locked
+            && !body.afraid(now)
+            && !(kind == Wolf && body.hurt_until - mind::HURT_TICKS == now)
+            && players
+                .iter()
+                .any(|(p, _, d)| Some(p.entity().id()) == body.target && *d <= 40.)
     }
-    if current && (mind.action.attacking() || mind.action == Action::Windup) {
-        return -200.;
-    }
-    if attacker {
-        return -100.;
-    }
-    let mut cost = s.d + if s.visible { 0. } else { 40. };
-    if matches!(kind, Wolf | Hyena | Cat) {
-        cost += 5. * s.allies.min(2) as f64;
-        if s.weak {
-            cost -= 6.;
+
+    fn priority(&self, kind: Species, s: &Surroundings, current: bool) -> f64 {
+        let body = self.body;
+        // When frightened, get away from the closest player even if a more
+        // vulnerable one was the original target.
+        if body.afraid(s.now) {
+            return s.d + if kind == Wolf && !s.visible { 40. } else { 0. };
         }
-        if s.armed {
-            cost += 3.;
+        if kind == Wolf && s.attacker && s.visible && body.hurt_until - mind::HURT_TICKS == s.now {
+            return -250.;
         }
-        if kind == Hyena {
-            cost -= 2. * s.meat.min(5) as f64;
+        if current && self.locked {
+            return -200.;
         }
+        if s.attacker {
+            return -100.;
+        }
+        let mut cost = s.d + if s.visible { 0. } else { 40. };
+        if matches!(kind, Wolf | Hyena | Cat) {
+            cost += 5. * s.allies.min(2) as f64;
+            if s.weak {
+                cost -= 6.;
+            }
+            if s.armed {
+                cost += 3.;
+            }
+            if kind == Hyena {
+                cost -= 2. * s.meat.min(5) as f64;
+            }
+        }
+        if current {
+            cost -= 3.;
+        }
+        cost
     }
-    if current {
-        cost -= 3.;
-    }
-    cost
 }
 
 pub(super) struct Target {
     pub player: PlayerRef,
     pub at: Point,
-    pub scene: Scene,
+    pub scene: Surroundings,
     pub flame: bool,
+}
+
+// A panicking leader has already chosen flight. Use the engine's full
+// eye-to-eye sight test instead of the acquisition range for new hunts.
+// Hidden players, including the previous target, cannot sustain flight.
+pub(super) fn visible_threat(
+    h: &dyn Host,
+    l: LevelRef,
+    a: EntityRef,
+    pos: Point,
+    now: i64,
+) -> Option<Target> {
+    let wolf = LivingRef::new(a);
+    let (player, at, d) = players(h, l, pos)
+        .filter(|(p, _, _)| wolf.has_line_of_sight(h, p.entity()) == Some(true))
+        .min_by(|a, b| a.2.total_cmp(&b.2))?;
+    let person = LivingRef::new(player.entity());
+    let flame = in_flame_range(d)
+        && [Hand::Main, Hand::Off].into_iter().any(|hand| {
+            person
+                .hand_item(h, hand)
+                .is_some_and(|stack| crate::paleo::flame(h, l, &stack))
+        });
+    Some(Target {
+        player,
+        at,
+        scene: Surroundings {
+            now,
+            d,
+            visible: true,
+            ..Default::default()
+        },
+        flame,
+    })
+}
+
+fn facing_animal(pos: Point, at: Point, d: f64, view: Point) -> bool {
+    (pos[0] - at[0]) * view[0] + (pos[2] - at[2]) * view[2] > 0.45 * d
 }
 
 pub(super) fn select(
@@ -61,46 +127,52 @@ pub(super) fn select(
     a: EntityRef,
     kind: Species,
     pos: Point,
-    mind: &Mind,
+    focus: Focus<'_>,
     now: i64,
 ) -> Option<Target> {
+    let body = focus.body;
     let players = players(h, l, pos)
         .filter(|(_, _, d)| *d <= 50.)
         .collect::<Vec<_>>();
-    let attacker = (now < mind.hurt_until)
+    let attacker = (now < body.hurt_until)
         .then(|| LivingRef::new(a).last_attacker(h))
         .flatten();
+    let stay = focus.keep_target(kind, now, &players);
     let mut best = None;
     let mut lowest = f64::INFINITY;
     for &(p, at, d) in &players {
-        if d > 40. {
+        let current = body.target == Some(p.entity().id());
+        if d > 40. || (stay && !current) {
             continue;
         }
         let entity = p.entity();
         let person = LivingRef::new(entity);
         let visible = LivingRef::new(a).has_line_of_sight(h, entity) == Some(true);
-        let mut s = Scene {
+        let mut s = Surroundings {
             now,
             d,
             visible,
-            allies: players
-                .iter()
-                .filter(|(other, point, _)| other.entity() != entity && distance(*point, at) < 10.)
-                .count(),
+            attacker: attacker == Some(entity),
             ..Default::default()
         };
         let mut flame = false;
-        if !matches!(kind, Deer | Sheep) {
+        if visible || kind != Wolf {
+            s.allies = players
+                .iter()
+                .filter(|(other, point, _)| other.entity() != entity && distance(*point, at) < 10.)
+                .count();
+        }
+        if !matches!(kind, Deer | Sheep) && (visible || kind != Wolf) {
             for hand in [Hand::Main, Hand::Off] {
                 if let Some(stack) = person.hand_item(h, hand) {
                     s.armed |= weapon(&stack.item().id(h));
-                    flame |= d < 5.5 && crate::paleo::flame(h, l, &stack);
+                    flame |= in_flame_range(d) && crate::paleo::flame(h, l, &stack);
                 }
             }
             s.watched = visible
                 && entity
                     .view_vector(h)
-                    .is_some_and(|v| (pos[0] - at[0]) * v[0] + (pos[2] - at[2]) * v[2] > 0.45 * d);
+                    .is_some_and(|v| facing_animal(pos, at, d, v));
             if matches!(kind, Wolf | Hyena | Cat) {
                 s.weak = person
                     .health(h)
@@ -121,8 +193,10 @@ pub(super) fn select(
                     .sum();
             }
         }
-        let current = mind.target == Some(entity.id());
-        let cost = priority(kind, &s, mind, current, attacker == Some(entity));
+        let mut cost = focus.priority(kind, &s, current);
+        if focus.report == Some(entity.id()) && !body.afraid(now) {
+            cost -= 6.;
+        }
         if cost < lowest {
             best = Some(Target {
                 player: p,
@@ -153,7 +227,7 @@ pub(super) fn nearby(
 ) -> Nearby {
     let mut near = Nearby::default();
     let s = &mut target.scene;
-    if !matches!(kind, Wolf | Hyena | Bear | Ox | Boar) || s.peaceful {
+    if !matches!(kind, Hyena | Bear | Ox | Boar) || s.peaceful {
         return near;
     }
     let radius = if kind == Hyena { 18. } else { 12. };
@@ -181,7 +255,7 @@ pub(super) fn nearby(
                 s.guarding = true;
             }
             if living.last_attacker(h) == Some(target.player.entity())
-                && (other.hurt_time(h).unwrap_or(0) > 0 || s.now < memory(h, other).hurt_until)
+                && (other.hurt_time(h).unwrap_or(0) > 0 || s.now < memory(h, other).body.hurt_until)
             {
                 s.aid = true;
             }
@@ -235,9 +309,63 @@ pub(super) fn cover(h: &dyn Host, l: LevelRef, point: Point) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn reconsider_a_locked_target_when_alarm_or_a_new_wolf_injury_interrupts_the_hunt() {
+        use mod_api::prelude::PlayersHost;
+        let mut h = mod_api::testing::FakeHost::new();
+        h.join(1, 11);
+        h.join(2, 12);
+        let target = h.player(1).unwrap();
+        let other = h.player(2).unwrap();
+        let mut body = Body::default();
+        body.target = Some(target.entity().id());
+        body.hurt_until = 160;
+        let keep = |body: &Body, kind, now, locked, distance| {
+            Focus {
+                body,
+                locked,
+                report: None,
+            }
+            .keep_target(
+                kind,
+                now,
+                &[
+                    (other, [1., 0., 0.], 1.),
+                    (target, [0., 0., distance], distance),
+                ],
+            )
+        };
+        assert!(!keep(&body, Wolf, 100, true, 40.));
+        assert!(keep(&body, Hyena, 100, true, 40.));
+        assert!(keep(&body, Wolf, 101, true, 40.));
+        assert!(!keep(&body, Wolf, 101, true, 40.01));
+        assert!(!keep(&body, Wolf, 101, false, 10.));
+        body.frighten(120);
+        assert!(!keep(&body, Wolf, 119, true, 10.));
+        assert!(keep(&body, Wolf, 120, true, 10.));
+    }
+
+    #[test]
+    fn only_a_view_toward_the_animal_counts_as_watching_it() {
+        let player = [-20., 64., 8.];
+        let facing = |animal, view| facing_animal(animal, player, 10., view);
+        let east = [-10., 64., 8.];
+        assert!(!facing(east, [-1., 0., 0.]));
+        assert!(!facing(east, [0.45, 0., (1. - 0.45_f64.powi(2)).sqrt()]));
+        assert!(facing(east, [0.6, 0., 0.8]));
+        assert!(facing([-20., 64., -2.], [0., 0., -1.]));
+        assert!(!facing([-20., 64., -2.], [0.96, 0., -0.28]));
+        assert!(!facing([-14., 64., 16.], [0.8, 0., -0.6]));
+    }
+
+    #[test]
     fn prefer_an_isolated_weakened_player_but_keep_a_nearby_target() {
-        let score = |kind, s: &Scene, current| priority(kind, s, &Mind::default(), current, false);
-        let mut s = Scene {
+        let focus = Focus {
+            body: &Body::default(),
+            locked: false,
+            report: None,
+        };
+        let score = |kind, s: &Surroundings, current| focus.priority(kind, s, current);
+        let mut s = Surroundings {
             d: 10.,
             visible: true,
             ..Default::default()
@@ -260,24 +388,30 @@ mod tests {
 
     #[test]
     fn retreat_from_the_nearest_threat_instead_of_chasing_weaker_prey() {
-        let near = Scene {
+        let near = Surroundings {
             d: 3.,
             armed: true,
             visible: true,
             ..Default::default()
         };
-        let far = Scene {
+        let far = Surroundings {
             d: 9.,
+            attacker: true,
             weak: true,
             visible: true,
             ..Default::default()
         };
-        let mut m = Mind::default();
-        m.switch(Action::Chase, 0);
-        let closer =
-            |m: &Mind| priority(Wolf, &near, m, false, false) < priority(Wolf, &far, m, true, true);
-        assert!(!closer(&m));
-        m.frighten(180);
-        assert!(closer(&m));
+        let mut body = Body::default();
+        let closer = |body: &Body| {
+            let focus = Focus {
+                body,
+                locked: true,
+                report: None,
+            };
+            focus.priority(Wolf, &near, false) < focus.priority(Wolf, &far, true)
+        };
+        assert!(!closer(&body));
+        body.frighten(180);
+        assert!(closer(&body));
     }
 }

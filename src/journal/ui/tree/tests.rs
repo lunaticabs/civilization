@@ -1,5 +1,5 @@
 use super::super::progression_tests::{full_tree, notes};
-use super::super::tests::{Lang, Paper};
+use super::super::tests::{Lang, Paper, check_targets};
 use super::*;
 use Skill::*;
 
@@ -163,15 +163,7 @@ fn every_visible_connection_can_be_clicked_even_in_a_narrow_journal() {
                             .count(),
                         links
                     );
-                    for (n, &([x, y, w, h], _)) in p.hits.iter().enumerate() {
-                        assert!(x >= 0. && y >= 23. && x + w <= width && y + h <= height);
-                        for &([u, v, a, b], _) in &p.hits[..n] {
-                            assert!(
-                                x + w <= u || u + a <= x || y + h <= v || v + b <= y,
-                                "overlap on {s:?}"
-                            );
-                        }
-                    }
+                    check_targets(&p.hits, [0., 23., width, height - 23.]);
                 }
             }
         }
@@ -391,10 +383,10 @@ fn the_opening_map_allows_skill_names_but_no_undiscovered_methods() {
                 hits: vec![],
             };
             j.draw_overview(&lang, &mut page, [0., 0., 372., 221.]);
-            assert!(paper.0.contains(&tr(&lang, s.title())));
+            assert!(paper.labels.contains(&tr(&lang, s.title())));
             assert!(
                 paper
-                    .0
+                    .labels
                     .iter()
                     .any(|text| text.contains(&tr(&lang, "tree.locked")))
             );

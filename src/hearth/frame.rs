@@ -98,6 +98,26 @@ pub(crate) fn draw_tinder(
 }
 
 #[test]
+fn sloping_branches_have_square_cuts_perpendicular_to_the_grain() {
+    let delta = |a: Point, b: Point| std::array::from_fn(|i| b[i] - a[i]);
+    let dot = |u: Point, v: Point| (0..3).map(|i| u[i] * v[i]).sum::<f32>();
+    let (a, b) = ([2., 4., 5.], [10., 14., 11.]);
+    let mut quads = vec![];
+    branch(&mut quads, a, b, 2., "oak");
+    let mut cuts = quads.iter().filter(|q| q.texture == "end");
+    for center in [a, b] {
+        let corners = cuts.next().unwrap().positions.map(|v| v.map(|c| c * 16.));
+        for i in 0..4 {
+            let u = delta(corners[i], corners[(i + 1) % 4]);
+            let v = delta(corners[i], corners[(i + 3) % 4]);
+            assert!(dot(u, u) > 0. && (dot(u, u) - dot(v, v)).abs() < 1e-5);
+            assert!(dot(u, v).abs() < 1e-5);
+            assert!(dot(delta(center, corners[i]), delta(a, b)).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
 fn branches_fit_inside_the_hearth() {
     let mut quads = vec![];
     bake(&mut quads);

@@ -725,6 +725,9 @@ mod tests {
             .map(|entry| entry.id.clone())
             .collect::<BTreeSet<_>>();
         assert_eq!(declared, pages);
+        assert!(known("minecraft:flint"));
+        assert!(!known("other:flint"));
+        assert!(!known("civilization:removed_item"));
     }
 
     #[test]
@@ -922,5 +925,12 @@ mod tests {
             .unwrap();
         assert_eq!(axe.amount, 4);
         assert_eq!(axe.inputs[1].ids, HAMMERSTONES);
+        let pack = methods().iter().find(|m| m.action == "pack").unwrap();
+        assert_eq!(pack.grid(), [Some((0, 1)), Some((1, 8)), None, None]);
+        let hearth = methods()
+            .iter()
+            .find(|m| m.action == "craft" && m.outputs[0].has("civilization:hearth"))
+            .unwrap();
+        assert_eq!(hearth.grid(), [Some((0, 1)); 4]);
     }
 }

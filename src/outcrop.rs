@@ -182,16 +182,20 @@ fn column_hash(salt: i64, dx: i32, dz: i32) -> u64 {
     mix64((salt as u64) ^ packed.wrapping_mul(0x517c_c1b7_2722_0a95))
 }
 
+const MAX_SLOPE: i32 = 4;
+const FOUNDATION_DEPTH: i32 = 3;
+
 fn make_bbox(origin: [i32; 3], apron_radius: i32, max_height: i32) -> BoundingBox {
     BoundingBox::new(
         [
             origin[0] - apron_radius,
-            origin[1] - 6,
+            origin[1] - MAX_SLOPE - FOUNDATION_DEPTH,
             origin[2] - apron_radius,
         ],
         [
             origin[0] + apron_radius,
-            origin[1] + max_height + 4,
+            // Column jitter can round up by one. The pile sits above the top block.
+            origin[1] + MAX_SLOPE + max_height + 1,
             origin[2] + apron_radius,
         ],
     )
@@ -438,7 +442,7 @@ impl StructurePiece for RubbleOutcropPiece {
                 else {
                     continue;
                 };
-                if (ground_y - oy).abs() > 4 {
+                if (ground_y - oy).abs() > MAX_SLOPE {
                     continue;
                 }
                 let Some(ground_state) = context.block([x, ground_y - 1, z]) else {
@@ -458,7 +462,7 @@ impl StructurePiece for RubbleOutcropPiece {
                     let col_height = raw_h.round() as i32;
 
                     // Root foundation down 3 blocks so steep slopes never leave gaps.
-                    let base_y = ground_y - 3;
+                    let base_y = ground_y - FOUNDATION_DEPTH;
                     let top_y = ground_y + col_height.max(0) - 1;
                     for y in base_y..=top_y {
                         if y < chunk_box.min[1] || y > chunk_box.max[1] {
@@ -478,8 +482,7 @@ impl StructurePiece for RubbleOutcropPiece {
                     // Place rubble piles on top of outcrop ledges.
                     let ledge_pos = [x, top_y + 1, z];
                     let rubble_roll = (h >> 24) % 100;
-                    if top_y + 1 >= chunk_box.min[1]
-                        && top_y + 1 <= chunk_box.max[1]
+                    if (chunk_box.min[1]..=chunk_box.max[1]).contains(&ledge_pos[1])
                         && rubble_roll < 52
                         && context.block(ledge_pos).is_some_and(|s| context.is_air(s))
                     {
@@ -569,3 +572,6 @@ pub fn register(r: &mut dyn Registrar) {
     let structure = RubbleOutcropStructure::new(r);
     r.register_structure_type(RUBBLE_OUTCROP_TYPE_ID, structure);
 }
+
+#[cfg(test)]
+mod tests;

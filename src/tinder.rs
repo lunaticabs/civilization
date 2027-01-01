@@ -306,3 +306,6 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
     }
     Some(())
 }
+
+#[cfg(test)]
+mod tests;

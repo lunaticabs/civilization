@@ -10,5 +10,6 @@ license = "AGPL-3.0-only"
 # pinned with `horizon-launcher native-lock .` before building.
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(horizon_testing)'] }
+[dev-dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api", features = ["testing"] }
+rand_chacha = { version = "=0.3.1", default-features = false }

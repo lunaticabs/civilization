@@ -98,10 +98,14 @@ mod tests {
             assert!(warning(species, radius + 0.1).is_none());
             let (_, volume, _) = warning(species, radius).unwrap();
             assert!(16. * f64::from(volume) > radius);
+            if species == Wolf {
+                assert!(radius > wolf::HUNT_RANGE);
+                continue;
+            }
             assert_eq!(
                 Mind::default().decide(
                     species,
-                    &Scene {
+                    &Surroundings {
                         d: radius,
                         visible: true,
                         night: true,

@@ -162,18 +162,21 @@ pub fn tick_player(h: &mut dyn ServerHost, p: PlayerRef) {
     lighting::tick_player(h, p);
     if let Some(l) = p.level(h)
         && let Some(now) = l.game_time(h)
-        && now % 10 == 0
+        && environment_due(now)
     {
         camp::wake_notice(h, p, now);
         climate::tick(h, p, l, now);
     }
 }
 pub fn flame(h: &dyn Host, l: LevelRef, s: &ItemStack) -> bool {
+    flame_at(h, s, || l.game_time(h))
+}
+pub(crate) fn flame_at(h: &dyn Host, s: &ItemStack, time: impl FnOnce() -> Option<i64>) -> bool {
     matches!(
         s.item().id(h).as_str(),
         "civilization:burning_stick" | lighting::TORCH
     ) && kit::expires(s)
-        .zip(l.game_time(h))
+        .zip(time())
         .is_some_and(|(end, now)| end > now)
 }
 pub fn braced(h: &dyn Host, p: PlayerRef) -> bool {
@@ -181,3 +184,10 @@ pub fn braced(h: &dyn Host, p: PlayerRef) -> bool {
         .equipment(h, EquipmentSlot::Feet)
         .is_some_and(|s| s.item().id(h) == "civilization:hide_bracers")
 }
+
+fn environment_due(now: i64) -> bool {
+    now % 10 == 0
+}
+
+#[cfg(test)]
+mod tests;

@@ -96,7 +96,6 @@ pub fn begin(h: &mut dyn ServerHost, p: PlayerRef, pos: [i32; 3]) -> Option<()> 
     Some(())
 }
 pub fn animate(h: &mut dyn ServerHost, p: PlayerRef, ticks: i32, [x, y, z]: [i32; 3]) {
-    let left = p.entity().main_arm(h) == Some(MainHand::Left);
     if let Some(tx) = SEND.get() {
         let stroke = Stroke {
             yaw: p.entity().rotation(h).map_or(0., |r| r[0]),
@@ -105,7 +104,7 @@ pub fn animate(h: &mut dyn ServerHost, p: PlayerRef, ticks: i32, [x, y, z]: [i32
             z,
             ticks,
             entity: p.entity().id() as i32,
-            left,
+            left: p.entity().main_arm(h) == Some(MainHand::Left),
         };
         let _ = tx.send(h, p, &stroke);
         let _ = tx.send_tracking_entity(h, p.entity(), &stroke);
@@ -119,18 +118,19 @@ impl Strike {
     }
 }
 
-pub fn tick(h: &mut dyn ServerHost) {
+fn due_hits() -> Vec<Strike> {
     let mut hits = vec![];
-    {
-        let mut active = ACTIVE.lock().unwrap();
-        active.retain_mut(|a| {
-            if a.advance() {
-                hits.push(a.clone());
-            }
-            a.age < DURATION
-        });
-    }
-    for hit in hits {
+    ACTIVE.lock().unwrap().retain_mut(|a| {
+        if a.advance() {
+            hits.push(a.clone());
+        }
+        a.age < DURATION
+    });
+    hits
+}
+
+pub fn tick(h: &mut dyn ServerHost) {
+    for hit in due_hits() {
         impact(h, hit);
     }
 }
@@ -139,15 +139,14 @@ fn impact(h: &mut dyn ServerHost, hit: Strike) -> Option<()> {
     let p = h.player(hit.player)?;
     let l = p.level(h)?;
     let pos = hit.pos;
-    let [x, y, z] = pos.map(f64::from);
-    let [a, b, c] = p.entity().position(h)?;
+    let feet = p.entity().position(h)?;
     let living = LivingRef::new(p.entity());
     let stone = living.hand_item(h, Hand::Main)?;
     if p.dimension(h)?.to_string() != hit.dimension
         || !p.entity().is_alive(h)?
         || p.is_spectator(h)?
         || !p.may_interact(h, pos)?
-        || (x + 0.5 - a).powi(2) + (y + 0.3 - b).powi(2) + (z + 0.5 - c).powi(2) > 36.
+        || out_of_reach(pos, feet)
         || stone.item().id(h) != PYRITE
         || living.hand_item(h, Hand::Off)?.item().id(h) != FLINT
         || l.block_state(h, pos)?.block() != KEYS.get()?.block
@@ -173,6 +172,7 @@ fn impact(h: &mut dyn ServerHost, hit: Strike) -> Option<()> {
         }
         let _ = h.set_block_property(pos, "stage", f.stage());
     }
+    let [x, y, z] = pos.map(f64::from);
     let at = [x + 0.5, y + 0.32, z + 0.5];
 
     let _ = l.play_sound(
@@ -204,6 +204,11 @@ fn impact(h: &mut dyn ServerHost, hit: Strike) -> Option<()> {
         }
     }
     Some(())
+}
+
+fn out_of_reach(pos: [i32; 3], [a, b, c]: [f64; 3]) -> bool {
+    let [x, y, z] = pos.map(f64::from);
+    (x + 0.5 - a).powi(2) + (y + 0.3 - b).powi(2) + (z + 0.5 - c).powi(2) > 36.
 }
 
 // Map the first stroke to zero and reserve the full burst for ignition,
@@ -448,6 +453,58 @@ pub fn pose(e: &mut LivingModelPosedEvent) {
 }
 
 #[test]
+fn each_player_can_start_one_stroke_per_second_without_redirecting_it_mid_swing() {
+    use crate::test_world::{ALICE, BOB, CAMP, TestWorld};
+    use mod_api::prelude::PlayersHost;
+    let mut w = TestWorld::new(1);
+    w.join(ALICE);
+    w.join(BOB);
+    let alice = w.host.player(ALICE).unwrap();
+    let bob = w.host.player(BOB).unwrap();
+    let other = [3, 69, -2];
+    // FakeHost has player handles but no positions for resolving impacts.
+    // Observe the actual scheduled contacts just before that host query.
+    begin(&mut w.host, alice, CAMP).unwrap();
+    let mut contacts = vec![];
+    for tick in 1..=30 {
+        if tick == 10 {
+            begin(&mut w.host, alice, other).unwrap();
+            begin(&mut w.host, bob, other).unwrap();
+        }
+        if tick == 21 {
+            begin(&mut w.host, alice, other).unwrap();
+        }
+        for hit in due_hits() {
+            contacts.push((tick, hit.player, hit.pos));
+        }
+    }
+    begin(&mut w.host, bob, CAMP).unwrap();
+    reset();
+    assert_eq!(
+        contacts,
+        [(10, ALICE, CAMP), (19, BOB, other), (30, ALICE, other)]
+    );
+    assert!((0..20).all(|_| due_hits().is_empty()));
+}
+
+#[test]
+fn contact_is_limited_to_six_blocks_from_the_tinder_in_three_dimensions() {
+    let pos = [-4, 70, 8];
+    let center = [-3.5, 70.3, 8.5];
+    for axis in 0..3 {
+        for side in [-1., 1.] {
+            let mut feet = center;
+            feet[axis] += side * 6.;
+            assert!(!out_of_reach(pos, feet), "{feet:?}");
+            feet[axis] += side * 0.01;
+            assert!(out_of_reach(pos, feet), "{feet:?}");
+        }
+    }
+    assert!(!out_of_reach(pos, center.map(|n| n + 3.)));
+    assert!(out_of_reach(pos, center.map(|n| n + 4.)));
+}
+
+#[test]
 fn one_impact_halfway_through_each_stroke() {
     let mut strike = Strike {
         player: 0,
@@ -480,6 +537,12 @@ fn sparks_build_to_five_on_ignition() {
             }
             assert_eq!(counts[0], 0);
             assert_eq!(counts.last(), Some(&5));
+            // A ten-stroke start gives feedback on the second strike and
+            // has time to show every intensity before the final burst.
+            if tinder == Tinder::Fluff && speed == 2 {
+                assert_eq!(counts[1], 1);
+                assert!(counts.windows(2).all(|pair| pair[1] - pair[0] <= 1));
+            }
             assert!(
                 counts
                     .windows(2)
@@ -491,15 +554,31 @@ fn sparks_build_to_five_on_ignition() {
 
 #[test]
 fn sparks_land_on_the_pile_at_different_ranges() {
+    // Rotate the stroke by a quarter turn and move the hearth away from
+    // the world origin. Gravity and relative impact points must agree.
+    let turn = |[x, y, z]: [f64; 3]| [-z, y, x];
+    let move_point = |[x, y, z]: [f64; 3]| [17. - z, y + 40., x - 3.5];
     for (distance, pitch) in [(1., 58.), (3., 24.), (5., 15.)] {
         let target = [0., 0.32, distance];
         let eye = [0., 1.62, 0.];
         let rng = RandomState::new();
         let (origin, right) = spray(eye, target, 0., pitch, false, 5, rng.clone());
-        let (_, left) = spray(eye, target, 0., pitch, true, 5, rng);
+        let (_, left) = spray(eye, target, 0., pitch, true, 5, rng.clone());
+        let (moved, turned) = spray(
+            move_point(eye),
+            move_point(target),
+            90.,
+            pitch,
+            false,
+            5,
+            rng,
+        );
+        let close = |u: [f64; 3], v: [f64; 3]| (0..3).all(|i| (u[i] - v[i]).abs() < 1e-10);
+        assert!(close(moved, move_point(origin)));
         let mut fan = Vec::new();
-        for (velocity, mirror) in right.zip(left) {
+        for ((velocity, mirror), rotated) in right.zip(left).zip(turned) {
             assert_eq!(mirror, [-velocity[0], velocity[1], velocity[2]]);
+            assert!(close(rotated, turn(velocity)));
             fan.push(velocity);
         }
         assert_eq!(fan.len(), 5);

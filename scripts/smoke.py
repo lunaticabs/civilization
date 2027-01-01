@@ -1,26 +1,15 @@
 """Exercise both real development launch targets using Horizon's control socket."""
 import json
-import os
 from pathlib import Path
 import gzip
-import signal
-import subprocess
 import sys
 import tempfile
 import time
 
+from engine import client, options, wait_for
+
 CTL = Path(sys.argv[1]).resolve()
 OUTPUT = Path("target/dev/smoke").resolve()
-
-
-def wait_for(description, probe, timeout=15):
-    until = time.monotonic() + timeout
-    while time.monotonic() < until:
-        result = probe()
-        if result:
-            return result
-        time.sleep(0.1)
-    raise TimeoutError(description)
 
 
 def journal_controls(ctl, profile):
@@ -440,42 +429,22 @@ def check_journal(game, profile):
 
 def run(profile):
     log = OUTPUT / f"{profile}.log"
-    with tempfile.TemporaryDirectory(dir=OUTPUT) as folder, tempfile.TemporaryDirectory(dir="/tmp") as sockets:
+    with tempfile.TemporaryDirectory(dir=OUTPUT) as folder:
         game = Path(folder)
         language = "en_us" if profile == "run" else "zh_cn"
-        (game / "options.txt").write_text(f"lang:{language}\npauseOnLostFocus:false\ntutorialStep:none\n")
-        sock = Path(sockets) / "game.sock"
-        terrain = "--seed 237" if profile in ("camp", "river") else "--test-terrain"
-        flags = f"{terrain} --width 1152 --height 768 --render-distance 4 --control --control-socket {sock}"
-        if profile in ("camp", "wildlife", "river"):
-            # Keep rendering throughout long exposure and pursuit tests
-            # even if another window covers the game on macOS.
-            flags += " --offscreen"
+        options(game, language)
+        if profile in ("notes", "paleo", "wildlife"):
+            target, terrain = "test-world", ""
+        elif profile in ("camp", "river"):
+            target, terrain = "run", "--seed 237"
+        else:
+            # Exercise each normal launch target with its own default game mode.
+            target, terrain = profile, "--test-terrain"
+        # Keep the whole 128-block sight line ticking in the escape trial.
+        radius = 10 if profile == "wildlife" else 4
+        flags = f"{terrain} --offscreen --width 1152 --height 768 --render-distance {radius}"
 
-        def ctl(*args):
-            cmd = [CTL, "--socket", sock, "--timeout", "100", *map(str, args)]
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=110)
-            # macOS can temporarily stop presenting a covered window. Retry
-            # only the read-only capture, never the clicks that preceded it.
-            if r.returncode and args[0] == "screenshot" and "(occluded)" in r.stdout + r.stderr:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=110)
-            if r.returncode:
-                raise RuntimeError(f"{args}: {r.stderr} {r.stdout}")
-            return json.loads(r.stdout)
-
-        with log.open("w") as stream:
-            proc = subprocess.Popen(
-                ["make", "run" if profile in ("notes", "paleo", "camp", "wildlife", "river") else profile, f"GAME_DIR={game}", "WORLD=Smoke", f"GAME_ARGS={flags}"],
-                env={**os.environ, "CIVILIZATION_JOURNAL_DEBUG": "0" if profile == "notes" else "1"},
-                stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
-
-        def started():
-            if proc.poll() is not None:
-                raise RuntimeError(log.read_text()[-1500:])
-            return sock.exists()
-
-        try:
-            wait_for(f"client startup failed, see {log}", started, 180)
+        with client(CTL, game, "Smoke", target, flags, log, journal_debug=profile != "notes") as ctl:
             if profile == "notes":
                 discoveries(ctl)
             elif profile == "wildlife":
@@ -492,18 +461,6 @@ def run(profile):
                 paleo_smoke.exercise(ctl, wait_for)
             else:
                 exercise(ctl, profile)
-        finally:
-            if proc.poll() is None:
-                try:
-                    if sock.exists():
-                        ctl("quit")
-                    proc.wait(timeout=20)
-                finally:
-                    if proc.poll() is None:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                        proc.wait(timeout=10)
-        if proc.returncode:
-            raise RuntimeError(f"client exited {proc.returncode}, see {log}")
         if "Journal scene:" in log.read_text():
             raise AssertionError(f"Horizon refused a journal scene, see {log}")
         if profile not in ("wildlife", "river"):
@@ -512,6 +469,8 @@ def run(profile):
 
 if __name__ == "__main__":
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    for mode in sys.argv[2:] or ("notes", "paleo", "wildlife", "camp", "run", "survival"):
+    # Check the launcher's native build and resource registration before
+    # spending several minutes on pursuit and climate scenarios.
+    for mode in sys.argv[2:] or ("survival", "notes", "paleo", "wildlife", "camp", "run"):
         run(mode)
     print(f"Game checks passed. Screenshots and logs: {OUTPUT}")

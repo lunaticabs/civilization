@@ -147,6 +147,9 @@ fn split_logs_have_closed_seams_and_valid_uvs() {
             for uv in q.uvs {
                 assert!(uv.iter().all(|v| (0.0..=1.0).contains(v)));
             }
+            // A collapsed texture rectangle still has all its UVs in bounds.
+            let [[u, v], [a, b], [c, d], _] = q.uvs;
+            assert!(((a - u) * (d - v) - (b - v) * (c - u)).abs() > 1e-6);
             for p in q.positions {
                 assert!(p.iter().all(|v| (0.0..=1.0).contains(v)));
             }
@@ -159,5 +162,38 @@ fn split_logs_have_closed_seams_and_valid_uvs() {
             }
         }
         assert!(!quads.is_empty() && edges.is_empty());
+    }
+}
+
+#[test]
+fn placed_firewood_rests_on_the_ground_and_fits_the_selectable_pile() {
+    let mut blocks = vec![];
+    super::loose::blocks(&mut mod_api::BlocksEvent {
+        blocks: &mut blocks,
+    });
+    let block = blocks.pop().unwrap();
+    let shapes = block.shapes.unwrap();
+    for count in 1..=4 {
+        let name = count.to_string();
+        let bounds = &shapes.values[&name];
+        assert_eq!(
+            bounds,
+            &block.collision_shapes.as_ref().unwrap().values[&name]
+        );
+        let [_, _, near, _, _, far] = bounds[0];
+        assert!(near >= 0. && far <= 1. && near < far);
+        assert_eq!(near + far, 1.);
+        let mut mesh = vec![];
+        bake(
+            &format!("civilization:block/loose_firewood_{count}.json"),
+            &mut mesh,
+        );
+        for log in mesh.chunks_exact(mesh.len() / count) {
+            let vertices = log.iter().flat_map(|q| q.positions);
+            assert_eq!(vertices.clone().map(|p| p[1]).fold(1., f32::min), 0.);
+            for [_, _, z] in vertices {
+                assert!((near..=far).contains(&f64::from(z)), "count {count}: {z}");
+            }
+        }
     }
 }

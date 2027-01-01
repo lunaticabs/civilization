@@ -22,7 +22,20 @@ impl mod_api::prelude::ConfigClientHost for Lang {
 }
 
 #[derive(Default)]
-pub(super) struct Paper(pub(super) Vec<String>, Vec<Rect>);
+pub(super) struct Paper {
+    pub(super) labels: Vec<String>,
+    fills: Vec<Rect>,
+    clips: Vec<Rect>,
+}
+
+fn contains([x, y, w, h]: Rect, [u, v, a, b]: Rect) -> bool {
+    x <= u && y <= v && x + w >= u + a && y + h >= v + b
+}
+
+fn center([x, y, w, h]: Rect) -> [f32; 2] {
+    [x + w / 2., y + h / 2.]
+}
+
 impl DrawContext for Paper {
     fn text_width(&self, s: &str) -> f32 {
         s.chars()
@@ -30,20 +43,49 @@ impl DrawContext for Paper {
             .sum()
     }
     fn text(&mut self, s: &str, _: [f32; 2], _: u32, _: bool) {
-        self.0.push(s.to_owned());
+        self.labels.push(s.to_owned());
     }
     fn text_scaled(&mut self, s: &str, _: [f32; 2], _: u32, _: bool, _: f32) {
-        self.0.push(s.to_owned());
+        self.labels.push(s.to_owned());
     }
-    fn fill(&mut self, r: Rect, _: u32) {
-        self.1.push(r);
+    fn fill(&mut self, [x, y, w, h]: Rect, color: u32) {
+        if color >> 24 != 0xff {
+            return;
+        }
+        let (mut left, mut top, mut right, mut bottom) = (x, y, x + w, y + h);
+        for &[u, v, a, b] in &self.clips {
+            left = left.max(u);
+            top = top.max(v);
+            right = right.min(u + a);
+            bottom = bottom.min(v + b);
+        }
+        if right > left && bottom > top {
+            self.fills.push([left, top, right - left, bottom - top]);
+        }
     }
     fn request_cursor(&mut self, _: mod_api::CursorShape) {}
-    fn push_clip(&mut self, _: Rect) -> Result<(), mod_api::GuiClipRefusal> {
+    fn push_clip(&mut self, rect: Rect) -> Result<(), mod_api::GuiClipRefusal> {
+        self.clips.push(rect);
         Ok(())
     }
     fn pop_clip(&mut self) -> Result<(), mod_api::GuiClipRefusal> {
+        self.clips.pop().expect("unmatched pop_clip");
         Ok(())
+    }
+}
+
+pub(super) fn check_targets(hits: &[(Rect, Action)], bounds: Rect) {
+    for (n, &(rect @ [x, y, w, h], _)) in hits.iter().enumerate() {
+        assert!(
+            w > 0. && h > 0. && contains(bounds, rect),
+            "invalid hit {rect:?} in {bounds:?}"
+        );
+        for &(other @ [u, v, a, b], _) in &hits[..n] {
+            assert!(
+                x + w <= u || u + a <= x || y + h <= v || v + b <= y,
+                "overlapping targets {rect:?} and {other:?}"
+            );
+        }
     }
 }
 
@@ -81,29 +123,41 @@ fn uses_show_the_selected_tool_and_offer_other_tools() {
     assert_eq!(j.alternatives[1], 1);
 }
 
-fn draw(j: &mut Journal, [width, height]: [f32; 2]) -> Vec<(Rect, Action)> {
-    let lang = Lang(
+fn chinese() -> Lang {
+    Lang(
         mod_api::serde_json::from_slice(include_bytes!(
             "../../../assets/civilization/lang/zh_cn.json"
         ))
         .unwrap(),
-    );
+    )
+}
+
+fn draw(j: &mut Journal, [width, height]: [f32; 2]) -> Vec<(Rect, Action)> {
     let mut paper = Paper::default();
     let mut page = Page {
         d: &mut paper,
         mouse: [-1., -1.],
         hits: vec![],
     };
-    j.draw(&lang, &mut page, [width, height], false);
+    j.draw(&chinese(), &mut page, [width, height], false);
     let hits = page.hits;
-    assert_eq!(paper.1[0], [3., 3., width - 6., height - 6.]);
-    assert_eq!(paper.1[1], [6., 6., width - 12., height - 12.]);
-    for (n, &([x, y, w, h], _)) in hits.iter().enumerate() {
-        assert!(x >= 6. && y >= 6. && x + w <= width - 6. && y + h <= height - 6.);
-        for &([u, v, a, b], _) in &hits[..n] {
-            assert!(
-                x + w <= u || u + a <= x || y + h <= v || v + b <= y,
-                "overlap in {:?}: {x},{y},{w},{h} and {u},{v},{a},{b}",
+    assert!(paper.clips.is_empty(), "unclosed clip on {:?}", j.nav.tab);
+    let frame = [3., 3., width - 6., height - 6.];
+    let window = [6., 6., width - 12., height - 12.];
+    assert!(paper.fills.contains(&frame), "missing frame {frame:?}");
+    assert!(paper.fills.contains(&window), "missing page {window:?}");
+    check_targets(&hits, window);
+    for &(rect, action) in &hits {
+        if matches!(action, Action::Tab(_) | Action::Close)
+            || (matches!(action, Action::Select(_)) && !j.in_field())
+        {
+            // A button or clipped tile must be visible at its hit location.
+            // Unrelated decoration can be emitted at any point in the frame.
+            let visible = paper.fills.iter().rev().find(|r| contains(**r, rect));
+            assert_eq!(
+                visible,
+                Some(&rect),
+                "covered or mismatched target on {:?}",
                 j.nav.tab
             );
         }
@@ -117,6 +171,136 @@ fn filled_journal() -> Journal {
     j.names = entries().iter().map(|e| e.name.to_owned()).collect();
     j.icons = vec![None; ids.len()];
     j
+}
+
+#[test]
+fn clue_pages_skip_completed_methods_and_wrap_in_both_directions() {
+    let mut j = filled_journal();
+    let lang = chinese();
+    j.book.records.insert("civilization:fiber_cord".into(), 2);
+    j.show();
+    j.apply(Action::Tab(Tab::Clues), false);
+    let questions: Vec<_> = j
+        .guides
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| (!g.done).then_some(i))
+        .collect();
+    assert!(questions.len() < j.guides.len());
+    let mut shown = vec![];
+    let mut previous = None;
+    for _ in 0..questions.len() {
+        j.hits = draw(&mut j, [384., 256.]);
+        let mut links: Vec<_> = j
+            .hits
+            .iter()
+            .filter_map(|&(rect, a)| match a {
+                Action::Guide(i) => Some((rect, i)),
+                _ => None,
+            })
+            .collect();
+        // Read top to bottom, then left to right across the two page controls.
+        links.sort_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
+        let [rows @ .., back, next] = links.as_slice() else {
+            panic!("missing page controls")
+        };
+        assert_eq!(rows[0].1, j.nav.guide);
+        assert_eq!(
+            Some(back.1),
+            previous.or_else(|| questions.chunks(rows.len()).last().map(|p| p[0]))
+        );
+        previous = Some(j.nav.guide);
+        shown.extend(rows.iter().map(|row| row.1));
+        assert!(j.click_at(&lang, center(next.0), 0, 0));
+        if j.nav.guide == questions[0] {
+            break;
+        }
+    }
+    assert_eq!(shown, questions);
+    j.turn(-1);
+    assert_eq!(Some(&j.nav.guide), questions.last());
+    j.turn(1);
+    assert_eq!(j.nav.guide, questions[0]);
+}
+
+#[test]
+fn revealing_a_knapping_answer_only_links_materials_the_player_has_seen() {
+    let lang = chinese();
+    let flint = "minecraft:flint";
+    let mut j = progression_tests::notes(&[flint, "civilization:obsidian_shard"], &[], &[]);
+    j.names = entries().iter().map(|e| e.id.clone()).collect();
+    j.icons = vec![None; entries().len()];
+    let guide = j
+        .guides
+        .iter()
+        .position(|g| g.topic == "edge" && g.related(flint))
+        .unwrap();
+    j.apply(Action::Guide(guide), false);
+    let g = j.guides[guide];
+    let hammers = &g.recipe().unwrap().inputs[1];
+    assert_eq!(
+        hammers.ids[j.preferred(hammers)],
+        "civilization:quartzite_pebble"
+    );
+    assert!(j.guide_title(&lang, g).contains(flint));
+    assert!(
+        !j.guide_text(&lang, g, "hint")
+            .contains("civilization:flint_flake")
+    );
+    let links = |j: &mut Journal| {
+        draw(j, [384., 256.])
+            .into_iter()
+            .filter_map(|(_, a)| match a {
+                Action::Select(i) => Some(i),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(links(&mut j).is_empty());
+    j.apply(Action::Answer, false);
+    assert!(
+        j.guide_text(&lang, g, "answer")
+            .contains("civilization:flint_flake")
+    );
+    assert_eq!(links(&mut j), [index(flint).unwrap()]);
+    assert_eq!(j.book.count(), 2);
+    j.book
+        .records
+        .insert("civilization:obsidian_flake".into(), 2);
+    j.show();
+    assert_eq!(j.guide_title(&lang, g), tr(&lang, "guide.edge.title"));
+}
+
+#[test]
+fn familiar_tinder_changes_the_answer_but_never_the_initial_hint() {
+    use crate::{
+        hearth::NEST,
+        tinder::{AMADOU, FLUFF, PUNK},
+    };
+    let lang = chinese();
+    let board = "civilization:fireboard";
+    let pyrite = "civilization:pyrite";
+    for (seen, topic, answer, material) in [
+        (&[HEARTH][..], "ignite", "ignite", FLUFF),
+        (&[HEARTH, PUNK], "ignite", "spark_punk", PUNK),
+        (&[pyrite, AMADOU], "spark", "spark_amadou", AMADOU),
+        (&[pyrite, AMADOU, FLUFF], "spark", "spark", FLUFF),
+        (&[board, NEST], "drill", "drill_nest", NEST),
+        (&[board, NEST, FLUFF], "drill", "drill", FLUFF),
+    ] {
+        let j = progression_tests::notes(seen, &[], &[]);
+        let g = *j.guides.iter().find(|g| g.topic == topic).unwrap();
+        assert_eq!(
+            j.guide_text(&lang, g, "hint"),
+            tr(&lang, &format!("guide.{topic}.hint"))
+        );
+        assert_eq!(
+            j.guide_text(&lang, g, "answer"),
+            tr(&lang, &format!("guide.{answer}.answer"))
+        );
+        let choices = &g.recipe().unwrap().inputs[2];
+        assert_eq!(choices.ids[j.preferred(choices)], material);
+    }
 }
 
 #[test]
@@ -142,13 +326,65 @@ fn journal_tabs_and_tree_details_keep_the_maximum_window() {
 }
 
 fn tiles(j: &mut Journal, screen: [f32; 2]) -> Vec<usize> {
-    draw(j, screen)
+    let mut tiles: Vec<_> = draw(j, screen)
         .into_iter()
-        .filter_map(|(_, a)| match a {
-            Action::Select(i) => Some(i),
+        .filter_map(|(r, a)| match a {
+            Action::Select(i) => Some((r, i)),
             _ => None,
         })
-        .collect()
+        .collect();
+    // Reading order comes from screen coordinates, not registration order.
+    tiles.sort_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
+    tiles.into_iter().map(|(_, i)| i).collect()
+}
+
+#[test]
+fn rendered_tabs_clipped_tiles_and_close_receive_the_players_click() {
+    let lang = chinese();
+    for screen in [[320., 240.], [385., 257.], [640., 360.]] {
+        for debug in [false, true] {
+            let mut j = filled_journal();
+            j.debug = debug;
+            for tab in [Tab::Clues, Tab::Tree, Tab::All, Tab::Mine] {
+                j.hits = draw(&mut j, screen);
+                let target = j
+                    .hits
+                    .iter()
+                    .find(|(_, a)| matches!(a, Action::Tab(t) if *t == tab));
+                if tab == Tab::All && !debug {
+                    assert!(target.is_none());
+                    continue;
+                }
+                let at = center(target.unwrap().0);
+                assert!(j.click_at(&lang, at, 0, 0));
+                assert_eq!(j.nav.tab, tab, "{screen:?}");
+            }
+            draw(&mut j, screen);
+            j.grid.scroll(0.5);
+            j.hits = draw(&mut j, screen);
+            let (tile, item) = j
+                .hits
+                .iter()
+                .filter_map(|&(r, a)| match a {
+                    Action::Select(i) => Some((r, i)),
+                    _ => None,
+                })
+                .max_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]))
+                .unwrap();
+            assert_ne!(j.selected, Some(item));
+            assert!(j.click_at(&lang, center(tile), 0, 0));
+            assert_eq!(j.selected, Some(item));
+            j.hits = draw(&mut j, screen);
+            let close = j
+                .hits
+                .iter()
+                .find(|(_, a)| matches!(a, Action::Close))
+                .unwrap()
+                .0;
+            assert!(j.click_at(&lang, center(close), 0, 0));
+            assert!(!j.open);
+        }
+    }
 }
 
 #[test]
@@ -207,6 +443,9 @@ fn dragging_the_scrollbar_only_exposes_clicks_inside_the_grid() {
     }
     assert!(!j.grid.press([150., 41.]));
     assert!(j.grid.press([150., 67.]));
+    let held = tiles(&mut j, screen);
+    j.grid.scroll(3.);
+    assert_eq!(tiles(&mut j, screen), held);
     j.grid.drag([185., 299.]);
     assert_eq!(tiles(&mut j, screen).last(), all.last());
     assert_eq!(search(&draw(&mut j, screen)), field);
@@ -247,6 +486,12 @@ fn lookup_and_back_reveal_the_record_even_after_grid_resize() {
     let last = *all.last().unwrap();
     j.apply(Action::Select(last), false);
     assert!(tiles(&mut j, screen).contains(&last));
+    j.grid.key("home");
+    j.grid.scroll(f32::NAN);
+    j.grid.scroll(f32::INFINITY);
+    j.apply(Action::Mode(!j.uses), false);
+    assert_eq!(tiles(&mut j, screen), first);
+    assert_eq!(j.selected, Some(last));
     j.apply(Action::Select(first[0]), false);
     let wide = [640., 360.];
     assert!(tiles(&mut j, wide).len() > first.len());

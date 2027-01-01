@@ -72,6 +72,10 @@ pub fn commit(h: &mut dyn ServerHost, level: LevelRef) {
     let Some(id) = level.dimension().id(h) else {
         return;
     };
+    commit_for(h, &id);
+}
+
+fn commit_for(h: &mut dyn ServerHost, id: &str) {
     let mut groups = HashMap::<_, Vec<_>>::new();
     for change in CHANGES
         .lock()
@@ -138,4 +142,70 @@ fn round_trip_negative_and_positive_positions() {
     let codec = PLACED.codec.as_ref().unwrap();
     let data = (codec.encode)(&marks).unwrap();
     assert_eq!((codec.decode)(&data).unwrap(), marks);
+}
+
+#[test]
+fn only_player_built_logs_stay_marked_across_stripping_and_chunk_boundaries() {
+    use crate::test_world::{ALICE, feature::Terrain, register};
+    let world = register(|r| {
+        Terrain::new(
+            r,
+            &[
+                "minecraft:oak_log",
+                "minecraft:stripped_oak_log",
+                "minecraft:birch_log",
+            ],
+        )
+    });
+    let mut host = mod_api::testing::FakeHost::new();
+    let air = world.state(world.key("minecraft:air"));
+    let oak = world.state(world.key("minecraft:oak_log"));
+    let stripped = world.state(world.key("minecraft:stripped_oak_log"));
+    let birch = world.state(world.key("minecraft:birch_log"));
+    let player = BlockChangeCause::Player { uuid: ALICE };
+    let change = |[x, y, z]: Pos, old, new, cause| {
+        changed(
+            &world,
+            &BlockChangedByEvent {
+                pos: BlockPos::new(x, y, z),
+                dimension: LevelDimension::Overworld,
+                old,
+                new,
+                cause,
+                old_block_entity: None,
+            },
+        )
+    };
+    let home = [-1, -21, -17];
+    let adjacent = [-1, -21, -16];
+    let wild = [14, -21, -17];
+    change(home, air, oak, &player);
+    change(adjacent, air, oak, &player);
+    change(wild, air, oak, &BlockChangeCause::Natural);
+    assert!(!Index::default().contains(&mut host, home));
+    commit_for(&mut host, "minecraft:the_nether");
+    assert!(!Index::default().contains(&mut host, home));
+    commit_for(&mut host, "minecraft:overworld");
+    let mut scan = Index::default();
+    assert!(scan.contains(&mut host, home));
+    assert!(scan.contains(&mut host, adjacent));
+    assert!(!scan.contains(&mut host, wild));
+    assert!(!scan.contains(&mut host, [-1, -20, -17]));
+    change(home, oak, stripped, &player);
+    change(wild, oak, stripped, &player);
+    change(adjacent, oak, birch, &BlockChangeCause::Natural);
+    commit_for(&mut host, "minecraft:overworld");
+    let mut scan = Index::default();
+    assert!(scan.contains(&mut host, home));
+    assert!(!scan.contains(&mut host, wild));
+    assert!(!scan.contains(&mut host, adjacent));
+    change(home, stripped, air, &BlockChangeCause::Fire);
+    commit_for(&mut host, "minecraft:overworld");
+    assert!(!Index::default().contains(&mut host, home));
+    assert!(
+        PLACED
+            .get_existing(&mut host.attachments, Holder::Chunk(chunk(home)))
+            .unwrap()
+            .is_none()
+    );
 }

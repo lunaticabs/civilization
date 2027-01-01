@@ -57,7 +57,7 @@ pub fn mark(s: &mut ItemStack, multiplier: f32) {
     let _ = patch(s, [(QUALITY, Tag::Int((multiplier * 100.) as i32))]);
 }
 
-struct Recipe {
+struct HaftingRecipe {
     head: ItemKey,
     result: ItemKey,
     base: u32,
@@ -65,16 +65,22 @@ struct Recipe {
     handles: [ItemKey; 3],
     glues: [ItemKey; 6],
 }
+impl HaftingRecipe {
+    fn new(head: &str, result: &str, mut key: impl FnMut(&str) -> ItemKey) -> Self {
+        Self {
+            head: key(head),
+            result: key(result),
+            base: tools::tool_durability(result),
+            ties: BINDINGS.map(&mut key),
+            handles: HANDLES.map(&mut key),
+            glues: GLUES.map(&mut key),
+        }
+    }
+}
+
 pub fn register(r: &mut dyn Registrar) {
     for (head, result) in HEADS {
-        let recipe = Recipe {
-            head: r.item_key(head),
-            result: r.item_key(result),
-            base: tools::tool_durability(result),
-            ties: BINDINGS.map(|id| r.item_key(id)),
-            handles: HANDLES.map(|id| r.item_key(id)),
-            glues: GLUES.map(|id| r.item_key(id)),
-        };
+        let recipe = HaftingRecipe::new(head, result, |id| r.item_key(id));
         r.item_part(recipe.result, Joint);
         r.register_crafting_recipe_serializer(result, recipe);
     }
@@ -146,7 +152,7 @@ impl JointSpec {
         s.apply_components(&patch).ok()
     }
 }
-impl Recipe {
+impl HaftingRecipe {
     fn read(&self, grid: &CraftingGrid) -> Option<JointSpec> {
         let (mut quality, mut binding, mut handle, mut glue) = (None, None, None, None);
         for s in grid.cells.iter().flatten() {
@@ -177,7 +183,7 @@ impl Recipe {
         })
     }
 }
-impl CraftingRecipeKind for Recipe {
+impl CraftingRecipeKind for HaftingRecipe {
     type Value = u8;
     fn codec(&self) -> Option<CraftingRecipeCodec<u8>> {
         Some(CraftingRecipeCodec::wire())
@@ -284,8 +290,45 @@ pub fn tooltip(e: &mut ItemTooltipEvent) {
     }
 }
 #[cfg(test)]
+impl crate::test_world::TestWorld {
+    pub fn haft(&mut self, player: u128, result: &str) -> Option<i32> {
+        let (head, _) = HEADS.iter().find(|(_, id)| *id == result)?;
+        let recipe = HaftingRecipe::new(head, result, |id| self.key(id));
+        self.assemble(player, result, &recipe)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonpositive_durability_overrides_fall_back_to_the_base_tool() {
+        let (_, [spear]) = crate::test_items(["civilization:flint_spear"]);
+        for (value, expected) in [(-1, 40), (0, 40), (1, 1), (46, 46)] {
+            let mut item = ItemStack::of(spear);
+            let patch = Compound::from([("minecraft:max_damage".into(), Tag::Int(value))]);
+            item.apply_components(&patch).unwrap();
+            assert_eq!(limit(&item, 40), expected, "max_damage {value}");
+        }
+    }
+
+    #[test]
+    fn hafting_rejects_a_second_head_and_unrelated_adhesives_in_any_position() {
+        let w = crate::test_world::TestWorld::new(1);
+        let head = "civilization:flint_blade";
+        let recipe = HaftingRecipe::new(head, "civilization:flint_knife", |id| w.key(id));
+        for extra in [head, "civilization:flint_spearhead", "minecraft:flint"] {
+            let mut parts = [head, "minecraft:stick", "civilization:fiber_cord", extra];
+            for _ in 0..4 {
+                let cells = parts.map(|id| Some(ItemStack::of(w.key(id))));
+                let grid = CraftingGrid::new(2, 2, cells.into()).unwrap();
+                assert!(recipe.assemble(&1, grid).is_none(), "{parts:?}");
+                parts.rotate_left(1);
+            }
+        }
+    }
+
     #[test]
     fn joints_keep_head_quality_and_compound_independent_bonuses() {
         let mut spec = JointSpec {

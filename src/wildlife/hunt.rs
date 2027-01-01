@@ -158,18 +158,50 @@ pub fn drops(h: &mut dyn ServerHost, e: &mut LivingDropsEvent) {
     let thrown = victim
         .tags(h)
         .is_some_and(|v| v.iter().any(|tag| tag == MARK));
-    if thrown
-        || (e.source.direct == e.source.causing
-            && (cutting(&weapon) || SPEARS.contains(&weapon.as_str()) || weapon == HARPOON))
-    {
-        if let Some(p) = player
-            && (thrown || !cutting(&weapon))
-            && e.drops.iter().any(|d| d.stack.item().id(h) == e.kind)
-        {
-            journal::result(h, p, e.kind, Some("spearfish"));
+    let catch = fish_drops(
+        h,
+        e.drops,
+        e.kind,
+        &weapon,
+        thrown,
+        e.source.direct == e.source.causing,
+    );
+    if let Some(p) = player {
+        match catch {
+            Catch::Speared => journal::result(h, p, e.kind, Some("spearfish")),
+            Catch::Denied => {
+                let _ = p.action_bar(h, tr("action.civilization.hunt"));
+            }
+            Catch::Kept => {}
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Catch {
+    Denied,
+    Kept,
+    Speared,
+}
+
+// A thrown point is marked on the fish, independent of the current hand.
+// Cutting preserves the catch but does not demonstrate spearfishing.
+fn fish_drops(
+    h: &dyn Host,
+    drops: &mut Vec<ItemDrop>,
+    kind: &str,
+    weapon: &str,
+    thrown: bool,
+    direct: bool,
+) -> Catch {
+    if thrown || (direct && (cutting(weapon) || SPEARS.contains(&weapon) || weapon == HARPOON)) {
+        if (thrown || !cutting(weapon)) && drops.iter().any(|d| d.stack.item().id(h) == kind) {
+            Catch::Speared
+        } else {
+            Catch::Kept
         }
     } else {
-        e.drops.retain(|d| {
+        drops.retain(|d| {
             !crate::forage::MEATS.contains(
                 &d.stack
                     .item()
@@ -178,11 +210,10 @@ pub fn drops(h: &mut dyn ServerHost, e: &mut LivingDropsEvent) {
                     .as_str(),
             )
         });
-        if let Some(p) = player {
-            let _ = p.action_bar(h, tr("action.civilization.hunt"));
-        }
+        Catch::Denied
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +225,84 @@ mod tests {
         assert_eq!(caught(true, true), 8);
         assert_eq!(caught(true, false), 16);
     }
+    #[test]
+    fn only_a_matching_raw_catch_proves_spearfishing_even_after_switching_tools() {
+        use Catch::*;
+        const COD: &str = "minecraft:cod";
+        let (host, [cod, cooked, bone]) =
+            crate::test_items([COD, "minecraft:cooked_cod", "minecraft:bone"]);
+        let knife = tools::KNIFE_IDS[0];
+        let flake = tools::FLAKE_IDS[0];
+        for (weapon, thrown, direct, item, expected) in [
+            ("", false, true, cod, Denied),
+            (SPEARS[0], false, false, cod, Denied),
+            (HARPOON, false, false, cooked, Denied),
+            (knife, false, true, cod, Kept),
+            (flake, false, true, cod, Kept),
+            (SPEARS[1], false, true, cod, Speared),
+            (HARPOON, false, true, cod, Speared),
+            (knife, true, false, cod, Speared),
+            ("", true, false, cod, Speared),
+            (HARPOON, true, false, cooked, Kept),
+        ] {
+            let mut loot = [bone, item]
+                .map(|key| ItemDrop::new(ItemStack::of(key), [0.; 3], [0.; 3], 10))
+                .to_vec();
+            assert_eq!(
+                fish_drops(&host, &mut loot, COD, weapon, thrown, direct),
+                expected,
+                "{weapon} {thrown} {direct}"
+            );
+            assert_eq!(loot[0].stack, ItemStack::of(bone));
+            assert_eq!(loot.len(), if expected == Denied { 1 } else { 2 });
+            if expected != Denied {
+                assert_eq!(loot[1].stack, ItemStack::of(item));
+            }
+        }
+    }
+
+    #[test]
+    fn butcher_yields_distinguish_small_game_large_herbivores_and_predators() {
+        for (kind, food, n) in [
+            ("civilization:aurochs", "beef", 6),
+            ("civilization:wild_boar", "porkchop", 5),
+            ("minecraft:goat", "mutton", 3),
+            ("civilization:deer", "beef", 3),
+            ("minecraft:polar_bear", "beef", 4),
+            ("civilization:crocodile", "porkchop", 2),
+        ] {
+            let (id, amount) = meat(kind).unwrap();
+            assert_eq!(id, format!("minecraft:{food}"));
+            assert_eq!(amount, n);
+        }
+        for kind in [
+            "minecraft:chicken",
+            "minecraft:rabbit",
+            "minecraft:cod",
+            "minecraft:salmon",
+        ] {
+            assert_eq!(meat(kind), Some((kind, 1)));
+            assert!(small(kind));
+            assert_eq!(fish(kind), fishing::CATCH.contains(&kind));
+        }
+        for id in ["minecraft:pufferfish", "minecraft:tropical_fish"] {
+            assert!(fish(id));
+            assert_eq!(meat(id), None);
+        }
+        assert_eq!(meat("minecraft:zombie"), None);
+        assert_eq!(products("minecraft:chicken"), [("bone", 1)]);
+        let ox = products("civilization:aurochs");
+        assert!(ox.contains(&("sinew", 4)) && ox.contains(&("animal_fat", 3)));
+        assert!(!ox.iter().any(|(id, _)| *id == "fang"));
+        assert!(
+            !products("civilization:crocodile")
+                .iter()
+                .any(|(id, _)| *id == "thick_fur")
+        );
+        let bear = products("minecraft:polar_bear");
+        assert!(bear.contains(&("thick_fur", 1)) && bear.contains(&("claw", 2)));
+    }
+
     #[test]
     fn medium_and_heavy_game_always_supply_hafting_materials() {
         for p in POPULATIONS {

@@ -192,6 +192,66 @@ pub(super) fn tooltip(h: &dyn ClientHost, e: &mut ItemTooltipEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_successful_coating_or_refill_can_increase_saved_fuel() {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Light,
+            Quench,
+            Add,
+            Wait(i64),
+            Reload,
+        }
+        use Step::*;
+        let (host, [torch, lamp]) = crate::test_items([TORCH, LAMP]);
+        for (id, key, unit) in [(TORCH, torch, 120 * 20), (LAMP, lamp, 1200 * 20)] {
+            let steps = [Light, Quench, Add, Wait(1), Wait(i64::from(unit)), Reload];
+            crate::test_sequences(&steps, 4, |steps| {
+                let mut fuel = Fuel::read(id, None);
+                let mut now = 100;
+                assert_eq!(fuel.remaining(now), unit);
+                for &step in steps {
+                    let before = fuel.remaining(now);
+                    let mut expected = before;
+                    match step {
+                        Light => {
+                            fuel.ignite(now);
+                        }
+                        Quench => fuel.quench(now),
+                        Add => {
+                            let added = if id == TORCH {
+                                fuel.coat()
+                            } else {
+                                fuel.refill(now)
+                            };
+                            if added {
+                                expected += unit;
+                            }
+                        }
+                        Wait(ticks) => {
+                            if fuel.until > now {
+                                expected = (before - ticks as i32).max(0);
+                            }
+                            now += ticks;
+                        }
+                        Reload => {
+                            let mut stack = ItemStack::of(key);
+                            fuel.write(&mut stack).unwrap();
+                            let saved = stack.to_saved_nbt(&host).unwrap();
+                            let loaded = ItemStack::from_saved_nbt(&host, &saved).unwrap();
+                            let restored = Fuel::read(id, data(&loaded));
+                            assert_eq!(restored, fuel, "{id} {steps:?}");
+                            fuel = restored;
+                        }
+                    }
+                    assert_eq!(fuel.remaining(now), expected, "{id} {steps:?} at {step:?}");
+                    assert!((0..=2 * unit).contains(&expected), "{id} {steps:?}");
+                }
+            });
+        }
+    }
+
     #[test]
     fn swapping_or_relighting_does_not_restore_spent_fuel() {
         let mut torch = Fuel::read(TORCH, None);
@@ -214,6 +274,63 @@ mod tests {
         placed.quench(20000);
         assert!(!placed.ignite(20000));
     }
+    #[test]
+    fn adding_oil_extends_only_a_still_burning_lamp() {
+        let mut lamp = Fuel::read(LAMP, None);
+        assert!(lamp.refill(100));
+        assert_eq!(lamp.remaining(100), 2 * OIL);
+        assert_eq!(lamp.until, 0);
+        assert!(lamp.ignite(100));
+        let end = lamp.until;
+        for (now, accepted, lit) in [
+            (end - i64::from(OIL) - 1, false, true),
+            (end - i64::from(OIL), true, true),
+            (end - 1, true, true),
+            (end, true, false),
+        ] {
+            let mut topped = lamp;
+            assert_eq!(topped.refill(now), accepted);
+            let extra = if accepted { i64::from(OIL) } else { 0 };
+            assert_eq!(topped.until, if lit { end + extra } else { 0 });
+            assert_eq!(i64::from(topped.remaining(now)), end - now + extra);
+        }
+    }
+
+    #[test]
+    fn torch_status_rounds_up_the_last_second_and_quenching_clears_the_lit_model() {
+        let (_, [key]) = crate::test_items([TORCH]);
+        let mut torch = Fuel::read(TORCH, None);
+        let mut stack = ItemStack::of(key);
+        assert!(torch.ignite(123));
+        let end = torch.until;
+        for (ticks, seconds) in [(21, 2), (20, 1), (1, 1)] {
+            assert_eq!(
+                torch.status(end - ticks),
+                Text::translate("tooltip.civilization.brand", vec![number(seconds)])
+            );
+        }
+        assert_eq!(torch.status(end), tr("action.civilization.light.empty"));
+        for lit in [true, false] {
+            if !lit {
+                torch.quench(end - 1);
+                assert_eq!(
+                    torch.status(end),
+                    Text::translate("tooltip.civilization.light.unlit", vec![number(1)])
+                );
+            }
+            torch.write(&mut stack).unwrap();
+            let components = stack.components().unwrap().as_nbt();
+            let model = Tag::compound([(
+                "floats",
+                Tag::List(vec![Tag::Float(f32::from(lit).to_bits())]),
+            )]);
+            assert_eq!(
+                components.get(&"minecraft:custom_model_data".into()),
+                Some(&model)
+            );
+        }
+    }
+
     #[test]
     fn full_or_spent_lamps_do_not_create_fuel_or_flame() {
         let mut lamp = Fuel::read(LAMP, None);

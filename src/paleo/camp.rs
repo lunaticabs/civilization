@@ -127,11 +127,8 @@ fn capture(h: &mut dyn ServerHost, e: &BlockEntityTickEvent) -> Option<()> {
         if !hunt::small(&id) || a.is_alive(h) != Some(true) {
             continue;
         }
-        if !hunt::fish(&id) {
-            let [u, v, w] = a.position(h)?;
-            if !(x..x + 1.).contains(&u) || !(z..z + 1.).contains(&w) || (v - y).abs() > 0.65 {
-                continue;
-            }
+        if !hunt::fish(&id) && outside_snare([x, y, z], a.position(h)?) {
+            continue;
         }
         if l.block_state(h, e.pos)?.block().id(h) != SNARE {
             return None;
@@ -161,6 +158,9 @@ fn capture(h: &mut dyn ServerHost, e: &BlockEntityTickEvent) -> Option<()> {
         break;
     }
     Some(())
+}
+fn outside_snare([x, y, z]: [f64; 3], [u, v, w]: [f64; 3]) -> bool {
+    !(x..x + 1.).contains(&u) || !(z..z + 1.).contains(&w) || (v - y).abs() > 0.65
 }
 fn shelter([x, y, z]: Pos) -> Vec<(Pos, &'static str)> {
     let mut parts = vec![];
@@ -247,6 +247,10 @@ pub fn raining(h: &dyn Host, l: LevelRef, pos: Pos) -> Option<bool> {
 fn open_fire(stage: &str) -> bool {
     matches!(stage, "roaring" | "coals")
 }
+fn in_range(mat: Pos, fire: Pos) -> bool {
+    (0..3).map(|i| (mat[i] - fire[i]).pow(2)).sum::<i32>() <= 36
+}
+
 // A covered mat can see a fire outside the overhang. A hearth in the
 // next room, or on another level of a cave, cannot keep this spot warm.
 pub(super) fn warm(h: &dyn Host, l: LevelRef, pos: Pos) -> bool {
@@ -254,9 +258,7 @@ pub(super) fn warm(h: &dyn Host, l: LevelRef, pos: Pos) -> bool {
     l.block_entities(h, pos.map(|v| v - 6), pos.map(|v| v + 7))
         .is_some_and(|near| {
             near.into_iter().any(|b| {
-                if b.id != "civilization:hearth"
-                    || (0..3).map(|i| (pos[i] - b.pos[i]).pow(2)).sum::<i32>() > 36
-                {
+                if b.id != "civilization:hearth" || !in_range(pos, b.pos) {
                     return false;
                 }
                 let Some(state) = l.block_state(h, b.pos) else {
@@ -283,14 +285,26 @@ fn bedding(h: &dyn Host, l: LevelRef, pos: Pos) -> bool {
 }
 
 fn problem(h: &dyn Host, l: LevelRef, pos: Pos) -> Option<&'static str> {
-    if !night(h, l) {
+    let [x, y, z] = pos;
+    disturbance(
+        night(h, l),
+        || threat(h, l, pos),
+        || raining(h, l, [x, y + 1, z]) != Some(false),
+    )
+}
+
+fn disturbance(
+    night: bool,
+    threatened: impl FnOnce() -> bool,
+    wet: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    if !night {
         return Some("action.civilization.rest.night");
     }
-    if threat(h, l, pos) {
+    if threatened() {
         return Some("action.civilization.rest.threat");
     }
-    let [x, y, z] = pos;
-    if raining(h, l, [x, y + 1, z]) != Some(false) {
+    if wet() {
         return Some("action.civilization.rest.wet");
     }
     None
@@ -314,6 +328,10 @@ pub(super) fn wake_notice(h: &mut dyn ServerHost, p: PlayerRef, now: i64) {
     }
 }
 
+fn needs_heat(timer: u32, warm: impl FnOnce() -> bool) -> bool {
+    timer >= DOZE && !warm()
+}
+
 pub fn sleep(h: &mut dyn ServerHost, e: &CanContinueSleepingEvent) -> Option<bool> {
     let p = h.player(e.entity)?;
     let l = p.level(h)?;
@@ -328,7 +346,7 @@ pub fn sleep(h: &mut dyn ServerHost, e: &CanContinueSleepingEvent) -> Option<boo
     }
     // The game counts deep sleep at 100 ticks. Without a fire, let the
     // sleeper doze briefly, then interrupt the skip without spawning a mob.
-    if p.sleep_timer(h).unwrap_or(DOZE) >= DOZE && !warm(h, l, e.pos) {
+    if needs_heat(p.sleep_timer(h).unwrap_or(DOZE), || warm(h, l, e.pos)) {
         let safe = l.difficulty(h) == Some("peaceful");
         if !safe {
             let sound = if l
@@ -369,12 +387,14 @@ pub fn deep_sleep(h: &mut dyn ServerHost, player: u128) {
         journal::practice(h, p, "rest");
     }
 }
+fn night_time(time: i64) -> bool {
+    (12500..23500).contains(&time.rem_euclid(24000))
+}
 fn night(h: &dyn Host, l: LevelRef) -> bool {
     l.dimension()
         .id(h)
         .is_some_and(|id| id == "minecraft:overworld")
-        && l.day_time(h)
-            .is_some_and(|n| (12500..23500).contains(&n.rem_euclid(24000)))
+        && l.day_time(h).is_some_and(night_time)
 }
 fn threat(h: &dyn Host, l: LevelRef, pos: Pos) -> bool {
     let point = pos.map(|n| n as f64 + 0.5);
@@ -440,6 +460,38 @@ pub fn click(h: &mut dyn ServerHost, e: &RightClickBlockEvent) -> Option<()> {
     Some(())
 }
 #[test]
+fn camp_blocks_break_by_hand_and_only_the_snare_allows_walking_through_it() {
+    let mut list = vec![];
+    blocks(&mut BlocksEvent { blocks: &mut list });
+    for id in [SNARE, MAT, HIDE, POST, ROOF] {
+        let b = list.iter().find(|b| b.id == id).unwrap();
+        let props = &b.properties;
+        assert!(props.hardness.is_some_and(|v| v > 0. && v < 1.));
+        assert_eq!(props.requires_tool, Some(false));
+        assert_eq!(props.push_reaction, Some(PushReaction::Popped));
+        assert_eq!(props.replaceable, Some(false));
+        assert_eq!(props.occludes, Some(false));
+        assert_eq!(props.light, Some(0));
+        let collision = b.collision_shapes.as_ref().unwrap();
+        assert_eq!(collision.default.as_ref().unwrap().is_empty(), id == SNARE);
+    }
+}
+#[test]
+fn ground_game_must_step_into_the_snare_and_be_within_vertical_reach() {
+    let trap = [-3., 0., 4.];
+    assert!(!outside_snare(trap, [-3., 0.65, 4.]));
+    assert!(!outside_snare(trap, [-2.1, -0.65, 4.9]));
+    for pos in [
+        [-2., 0., 4.],
+        [-3., 0., 5.],
+        [-3., 0.66, 4.],
+        [-3., -0.66, 4.],
+    ] {
+        assert!(outside_snare(trap, pos), "{pos:?}");
+    }
+    assert!(!outside_snare([1., 64., -1.], [1.5, 64.5, -0.5]));
+}
+#[test]
 fn only_sustained_open_fire_guards_the_mat() {
     assert!(open_fire("roaring") && open_fire("coals"));
     for stage in ["unlit", "small", "banked", "hot_ash", "ash"] {
@@ -448,12 +500,50 @@ fn only_sustained_open_fire_guards_the_mat() {
 }
 #[test]
 fn shelter_has_a_solid_roof_and_dry_floor_space() {
-    let parts = shelter([1, 1, 1]);
+    let parts = shelter([-2, 65, 3]);
     assert_eq!(parts.len(), 13);
-    for x in 0..3 {
-        for z in 0..3 {
-            assert!(parts.contains(&([x, 3, z], ROOF)));
+    for x in -3..=-1 {
+        for z in 2..=4 {
+            assert!(parts.contains(&([x, 67, z], ROOF)));
         }
     }
-    assert!(parts.iter().all(|(p, _)| p[0] != 1 || p[1] == 3));
+    for x in [-3, -1] {
+        assert!(parts.contains(&([x, 65, 3], POST)));
+        assert!(parts.contains(&([x, 66, 3], POST)));
+    }
+}
+
+#[test]
+fn wake_notices_wait_for_the_player_to_stand_and_expire_after_ten_ticks() {
+    use mod_api::prelude::{ModStateHost, PlayersHost};
+    let mut h = mod_api::testing::FakeHost::new();
+    h.join(1, 1);
+    let p = h.player(1).unwrap();
+    let key = "action.civilization.rest.wet";
+    let holder = Holder::Player(1);
+    WAKE.set(h.attachments(), holder, Some((100, key))).unwrap();
+    wake_notice(&mut h, p, 100);
+    assert!(h.players.get(1).unwrap().action_bar.is_empty());
+    wake_notice(&mut h, p, 110);
+    assert_eq!(h.players.get(1).unwrap().action_bar, [tr(key)]);
+    assert_eq!(WAKE.get_existing(h.attachments(), holder).unwrap(), None);
+    WAKE.set(h.attachments(), holder, Some((120, key))).unwrap();
+    wake_notice(&mut h, p, 131);
+    assert_eq!(h.players.get(1).unwrap().action_bar, [tr(key)]);
+    assert_eq!(WAKE.get_existing(h.attachments(), holder).unwrap(), None);
+}
+
+#[cfg(test)]
+impl crate::test_world::TestWorld {
+    // The test mat has direct line of sight to the hearth.
+    pub fn warm_at(&self, mat: Pos) -> bool {
+        self.hearths
+            .iter()
+            .any(|&pos| in_range(mat, pos) && open_fire(self.stage(pos)))
+    }
+
+    pub fn can_sleep(&self, mat: Pos, timer: u32, threatened: bool) -> bool {
+        disturbance(night_time(self.now), || threatened, || self.raining).is_none()
+            && !needs_heat(timer, || self.warm_at(mat))
+    }
 }

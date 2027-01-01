@@ -26,8 +26,10 @@ impl Stage<'_> {
     ) {
         // Ephemeral data slots are local to the scene and never saved.
         if let Some(state) = self.host.block_state_id(state) {
-            let mut fields = ModBlockEntityFields::default();
-            fields.data = vec![PREVIEW, recipe, step as i32, (1000. * t) as i32];
+            let fields = ModBlockEntityFields {
+                data: vec![PREVIEW, recipe, step as i32, (1000. * t) as i32],
+                ..Default::default()
+            };
             let be =
                 SceneBlockEntity::new(Identifier::parse("civilization:hearth").unwrap(), fields);
             self.scene

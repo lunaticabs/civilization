@@ -85,6 +85,52 @@ impl ItemPart for Throw {
         }
     }
 }
+fn save_flight(
+    h: &dyn Host,
+    s: &ItemStack,
+    owner: u128,
+    damage: f32,
+    creative: bool,
+) -> Option<Compound> {
+    let Tag::Compound(saved) = Tag::compound([
+        ("stack", Tag::Compound(s.to_saved_nbt(h)?)),
+        ("owner", Tag::String(owner.to_string().as_str().into())),
+        ("damage", Tag::Float(damage.to_bits())),
+        ("creative", Tag::Byte(creative as i8)),
+    ]) else {
+        return None;
+    };
+    Some(saved)
+}
+
+fn read_flight(h: &dyn Host, saved: &Compound) -> Option<(ItemStack, u128, f32)> {
+    let Tag::Compound(tag) = saved.get(&"stack".into())? else {
+        return None;
+    };
+    let Tag::String(uuid) = saved.get(&"owner".into())? else {
+        return None;
+    };
+    let Tag::Float(bits) = saved.get(&"damage".into())? else {
+        return None;
+    };
+    Some((
+        ItemStack::from_saved_nbt(h, tag)?,
+        uuid.to_string_lossy().parse().ok()?,
+        f32::from_bits(*bits),
+    ))
+}
+
+fn recover(h: &dyn Host, mut s: ItemStack, chipped: bool, wet: u32) -> Option<ItemStack> {
+    let limit = paleo::haft::limit(&s, h.max_damage(s.item()).unwrap_or(40));
+    let wear = (if chipped { 8 } else { 1 }) + wet;
+    let damage = s.damage().checked_add(wear)?;
+    if damage >= limit {
+        return None;
+    }
+    s.set_damage(damage);
+    Some(s)
+}
+
 fn launch(h: &mut dyn ServerHost, e: &ReleaseUsingEvent) -> Option<()> {
     let p = h.players().acting_player()?;
     let l = p.level(h)?;
@@ -108,14 +154,7 @@ fn launch(h: &mut dyn ServerHost, e: &ReleaseUsingEvent) -> Option<()> {
     let mut spawn = EntitySpawn::new(SpawnBody::General);
     spawn.velocity = motion;
     spawn.rotation = Some(rotation(motion));
-    let Tag::Compound(saved) = Tag::compound([
-        ("stack", Tag::Compound(s.to_saved_nbt(h)?)),
-        ("owner", Tag::String(p.uuid().to_string().as_str().into())),
-        ("damage", Tag::Float(damage.to_bits())),
-        ("creative", Tag::Byte(creative as i8)),
-    ]) else {
-        return None;
-    };
+    let saved = save_flight(h, &s, p.uuid(), damage, creative)?;
     let dart = l.spawn_entity(h, ID, pos, &spawn)?;
     if FLIGHT
         .set(h.attachments(), Holder::Entity(dart.id()), saved)
@@ -150,19 +189,8 @@ fn advance(h: &mut dyn ServerHost, dart: EntityRef) -> Option<()> {
     let saved = FLIGHT
         .get_existing(h.attachments(), Holder::Entity(dart.id()))
         .ok()??;
-    let Tag::Compound(tag) = saved.get(&"stack".into())? else {
-        return None;
-    };
-    let Tag::String(uuid) = saved.get(&"owner".into())? else {
-        return None;
-    };
-    let Tag::Float(bits) = saved.get(&"damage".into())? else {
-        return None;
-    };
-    let mut s = ItemStack::from_saved_nbt(h, tag)?;
-    let player = h
-        .player(uuid.to_string_lossy().parse().ok()?)
-        .filter(|p| p.level(h) == Some(l));
+    let (s, owner_id, shot_damage) = read_flight(h, &saved)?;
+    let player = h.player(owner_id).filter(|p| p.level(h) == Some(l));
     let owner = player.map(|p| p.entity());
     let pos = dart.position(h)?;
     let speed = dart.velocity(h)?;
@@ -192,7 +220,7 @@ fn advance(h: &mut dyn ServerHost, dart: EntityRef) -> Option<()> {
             let damage = if id == HARPOON && fish(&kind) {
                 tools::weapon_damage(18.) as f32
             } else {
-                f32::from_bits(*bits)
+                shot_damage
             };
             // Loot can run after the projectile is removed. Only a lethal
             // fish strike needs attribution, independent of the current hand.
@@ -236,11 +264,8 @@ fn advance(h: &mut dyn ServerHost, dart: EntityRef) -> Option<()> {
             && l.with_random(h, |rng| {
                 rng.next_int().rem_euclid(100) < if id == SPEARS[1] { 45 } else { 20 }
             })?;
-        let limit = paleo::haft::limit(&s, h.max_damage(s.item()).unwrap_or(40));
-        let wear =
-            (if chipped { 8 } else { 1 }) + player.map_or(0, |p| paleo::haft::wet(h, p, &s) as u32);
-        if s.damage() + wear < limit {
-            s.set_damage(s.damage() + wear);
+        let wet = player.map_or(0, |p| paleo::haft::wet(h, p, &s) as u32);
+        if let Some(s) = recover(h, s, chipped, wet) {
             let [x, y, z] = at;
             let _ = l.spawn_item(h, x, y, z, s, 8);
         } else {
@@ -260,15 +285,109 @@ fn advance(h: &mut dyn ServerHost, dart: EntityRef) -> Option<()> {
     None
 }
 #[test]
+fn wet_wear_adds_to_the_impact_and_can_break_a_chipped_spear() {
+    let w = crate::test_world::TestWorld::new(1);
+    let mut spear = ItemStack::of(w.key(SPEARS[0]));
+    spear.set_damage(29);
+    assert_eq!(
+        recover(&w.host, spear.clone(), false, 2).unwrap().damage(),
+        32
+    );
+    assert_eq!(
+        recover(&w.host, spear.clone(), true, 2).unwrap().damage(),
+        39
+    );
+    spear.set_damage(30);
+    assert!(recover(&w.host, spear, true, 2).is_none());
+}
+
+#[test]
 fn charge_and_leverage() {
     assert_eq!(ballistics(4, true, true), None);
     for (obsidian, minimum, full) in [(false, 4.8, 7.2), (true, 5.6, 8.0)] {
-        assert_eq!(ballistics(5, false, obsidian).unwrap().1, minimum);
+        let (first_speed, first_damage) = ballistics(5, false, obsidian).unwrap();
+        assert_eq!(first_damage, minimum);
+        assert!((first_speed - 0.67).abs() < 1e-9);
         let (v, d) = ballistics(20, false, obsidian).unwrap();
         let (v2, d2) = ballistics(20, true, obsidian).unwrap();
+        assert!((v - 1.33).abs() < 1e-9);
         assert_eq!(d, full);
         assert!((d2 - full * 1.6).abs() < 0.00001);
         assert!((v2 - v * 1.65).abs() < 0.00001);
         assert_eq!(ballistics(100, false, obsidian), Some((v, d)));
+    }
+}
+
+#[cfg(test)]
+mod headless {
+    use super::*;
+    use crate::test_world::TestWorld;
+    use mod_api::prelude::ModStateHost;
+
+    impl TestWorld {
+        pub fn throw_spear(
+            &mut self,
+            player: u128,
+            slot: i32,
+            charge: i32,
+            dart: u32,
+        ) -> Option<()> {
+            let item = self.slot(player, slot)?;
+            let id = item.item().id(&self.host);
+            if !SPEARS.contains(&id.as_str()) {
+                return None;
+            }
+            let (_, damage) = ballistics(charge, false, id == SPEARS[1])?;
+            let saved = save_flight(&self.host, item, player, damage, false)?;
+            self.with_entity(dart, |host, holder| {
+                assert!(
+                    FLIGHT
+                        .get_existing(host.attachments(), holder)
+                        .unwrap()
+                        .is_none()
+                );
+                FLIGHT.set(host.attachments(), holder, saved).unwrap();
+            });
+            self.host.players.get_mut(player)?.slots.remove(&slot)?;
+            self.practice(player, "throw");
+            Some(())
+        }
+
+        // The engine supplies the contact. Resolve the saved projectile and
+        // put the recovered weapon into the owner's first free slot.
+        pub fn spear_hit(&mut self, dart: u32, chipped: bool) -> Option<(u128, f32)> {
+            let saved = self.with_entity(dart, |host, holder| {
+                FLIGHT.remove(host.attachments(), holder).unwrap()
+            })?;
+            let (stack, owner, damage) = read_flight(&self.host, &saved).unwrap();
+            if let Some(item) = recover(&self.host, stack, chipped, 0) {
+                self.put(owner, self.free_slot(owner).unwrap(), item);
+            }
+            Some((owner, damage))
+        }
+    }
+
+    mod module_tests {
+        use super::*;
+        use crate::test_world::BOB;
+        #[test]
+        fn weak_throws_keep_the_weapon_and_lethal_wear_breaks_it_after_recovery() {
+            let mut w = TestWorld::new(1);
+            w.join(BOB);
+            let mut item = ItemStack::of(w.key(SPEARS[0]));
+            item.set_damage(31);
+            w.put(BOB, 0, item);
+            assert!(w.throw_spear(BOB, 0, 4, 10).is_none());
+            assert!(!w.practiced(BOB, "throw"));
+            w.throw_spear(BOB, 0, 20, 10).unwrap();
+            assert_eq!(w.count(BOB, SPEARS[0]), 0);
+            w.reload();
+            assert_eq!(w.spear_hit(10, true), Some((BOB, 7.2)));
+            assert_eq!(w.spear_hit(10, false), None);
+            assert_eq!(w.slot(BOB, 0).unwrap().damage(), 39);
+            w.throw_spear(BOB, 0, 20, 11).unwrap();
+            w.spear_hit(11, false).unwrap();
+            assert_eq!(w.count(BOB, SPEARS[0]), 0);
+        }
     }
 }

@@ -2,6 +2,7 @@
 use super::*;
 use std::sync::Arc;
 type Pos = [i32; 3];
+const MAX_STUMP_SLOPE: i32 = 3;
 const SURFACE: HeightmapType = HeightmapType::MotionBlockingNoLeaves;
 
 #[derive(Clone, Copy, Debug)]
@@ -14,21 +15,26 @@ struct Wild {
     water: BlockKey,
     hosts: [BlockKey; 3],
 }
+impl Wild {
+    fn new(r: &mut dyn Registrar) -> Self {
+        Self {
+            cat: r.block_key(CAT),
+            stem: r.block_key(STEM),
+            fungus: r.block_key(FUNGUS),
+            rot: r.block_key(ROT),
+            mushroom: r.block_key("civilization:wood_mushroom_cluster"),
+            water: r.block_key("minecraft:water"),
+            hosts: [
+                "minecraft:birch_log",
+                "minecraft:oak_log",
+                "minecraft:dark_oak_log",
+            ]
+            .map(|s| r.block_key(s)),
+        }
+    }
+}
 pub(super) fn register(r: &mut dyn Registrar) {
-    let wild = Wild {
-        cat: r.block_key(CAT),
-        stem: r.block_key(STEM),
-        fungus: r.block_key(FUNGUS),
-        rot: r.block_key(ROT),
-        mushroom: r.block_key("civilization:wood_mushroom_cluster"),
-        water: r.block_key("minecraft:water"),
-        hosts: [
-            "minecraft:birch_log",
-            "minecraft:oak_log",
-            "minecraft:dark_oak_log",
-        ]
-        .map(|s| r.block_key(s)),
-    };
+    let wild = Wild::new(r);
     r.register_structure_type("civilization:wild_tinder", wild);
     r.register_feature_type("civilization:trunk_fungus", vec![], wild);
     crate::rubble::add_surface_features(
@@ -274,7 +280,7 @@ impl Patch {
                     let Some(h) = c.height(SURFACE, a, b) else {
                         continue;
                     };
-                    if (h - y).abs() > 3 || !ground(c, [a, h, b]) {
+                    if (h - y).abs() > MAX_STUMP_SLOPE || !ground(c, [a, h, b]) {
                         continue;
                     }
                     let layers = stump_layers([a, h, b], self.seed, |p| clear(c, p));
@@ -333,7 +339,10 @@ impl StructurePiece for Patch {
             let (a, b) = (x.div_euclid(16) * 16, z.div_euclid(16) * 16);
             return BoundingBox::new([a, y - 2, b], [a + 15, y + 1, b + 15]);
         }
-        BoundingBox::new([x - 4, y - 3, z - 4], [x + 4, y + 4, z + 4])
+        // A two-layer stump reaches one above the ground. Deadwood can
+        // also carry a mushroom on top, even at the uphill limit.
+        let top = y + MAX_STUMP_SLOPE + 1 + i32::from(matches!(self.site, Site::Wood));
+        BoundingBox::new([x - 4, y - MAX_STUMP_SLOPE, z - 4], [x + 4, top, z + 4])
     }
     fn post_process(&self, c: &mut dyn PieceContext) -> Result<(), StructureError> {
         match self.site {
@@ -464,3 +473,6 @@ fn stumps_avoid_obstructions() {
         1
     );
 }
+
+#[cfg(test)]
+mod placement_tests;

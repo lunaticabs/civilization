@@ -386,7 +386,7 @@ pub fn declare_items(event: &mut ItemsEvent<'_>) {
     }
 }
 
-pub fn register(r: &mut dyn Registrar) {
+fn resolve_keys(r: &mut dyn Registrar) -> ToolKeys {
     let air = r.item_key("minecraft:air");
     let fiber = r.item_key(PLANT_FIBER_ID);
     let stick = r.item_key("minecraft:stick");
@@ -394,7 +394,7 @@ pub fn register(r: &mut dyn Registrar) {
     let flakes = FLAKE_IDS.iter().map(|id| r.item_key(id)).collect();
     let knives = KNIFE_IDS.iter().map(|id| r.item_key(id)).collect();
     let axes = KNOWN_AXE_IDS.iter().map(|id| r.item_key(id)).collect();
-    let _ = TOOL_KEYS.set(ToolKeys {
+    ToolKeys {
         air,
         fiber,
         stick,
@@ -402,7 +402,11 @@ pub fn register(r: &mut dyn Registrar) {
         flakes,
         knives,
         axes,
-    });
+    }
+}
+
+pub fn register(r: &mut dyn Registrar) {
+    let _ = TOOL_KEYS.set(resolve_keys(r));
 }
 
 pub fn on_prepare_item_craft(
@@ -442,7 +446,7 @@ fn is_valid_axe(host: &dyn Host, stack: Option<&ItemStack>) -> bool {
         return false;
     };
     let id = stack.item().id(host);
-    id.ends_with("_crude_axe") || id.ends_with("_axe")
+    id.ends_with("_axe")
 }
 
 fn is_known_axe_key(key: ItemKey) -> bool {
@@ -533,21 +537,26 @@ pub fn on_break_block(host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>
 }
 
 pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
+    harvest(level, event, TOOL_KEYS.get())
+}
+
+fn harvest(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>, keys: Option<&ToolKeys>) {
+    let used_axe = event
+        .tool
+        .is_some_and(|t| keys.is_some_and(|k| k.axes.contains(&t.item())));
     // Strip all drops if a player broke a log without an axe.
     if event.breaker.is_some()
         && level
             .block_in_tag(event.state.block(), "minecraft:logs")
             .unwrap_or(false)
+        && !used_axe
     {
-        let used_axe = event.tool.is_some_and(|t| is_known_axe_key(t.item()));
-        if !used_axe {
-            event.drops.clear();
-            event.experience = 0;
-            return;
-        }
+        event.drops.clear();
+        event.experience = 0;
+        return;
     }
 
-    let Some(keys) = TOOL_KEYS.get() else {
+    let Some(keys) = keys else {
         return;
     };
     let block_name = level.state_block(event.state).unwrap_or_default();
@@ -559,7 +568,7 @@ pub fn on_block_drops(level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) {
         if event.breaker.is_some() {
             let count = if block_name == YOUNG {
                 1
-            } else if event.tool.is_some_and(|t| is_known_axe_key(t.item())) {
+            } else if used_axe {
                 2
             } else {
                 return;
@@ -688,3 +697,6 @@ fn drop_source(keys: &ToolKeys, tool: &ItemStack) -> DropSource {
     }
     DropSource::Other
 }
+
+#[cfg(test)]
+mod tests;

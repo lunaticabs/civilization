@@ -162,13 +162,17 @@ pub fn speed(host: HostSide, e: &mut PlayerBreakSpeedEvent) -> Option<()> {
         return Some(());
     }
     let hardness = h.block_states().destroy_speed(cut.state)?;
-    // A harvestable block accumulates speed / hardness / 30 each tick.
-    // Avoid an extra tick from adding 0.01 in single precision.
-    e.new_speed = (hardness * 30. / cut.ticks * 1.0001).min(e.new_speed);
+    e.new_speed = capped_speed(e.new_speed, hardness, cut.ticks);
     if client {
         track(h, entity, e.pos, cut, true);
     }
     Some(())
+}
+
+// A harvestable block accumulates speed / hardness / 30 each tick.
+// Avoid an extra tick from adding 0.01 in single precision.
+fn capped_speed(speed: f32, hardness: f32, ticks: f32) -> f32 {
+    (hardness * 30. / ticks * 1.0001).min(speed)
 }
 
 struct Swing {
@@ -536,6 +540,19 @@ pub fn pose(e: &mut LivingModelPosedEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chopping_takes_two_or_five_seconds_without_speeding_up_a_slow_tool() {
+        for (ticks, hardness, expected) in [(SMALL_TICKS, 1.5, 40), (ADULT_TICKS, 2., 100)] {
+            assert_eq!(capped_speed(0.25, hardness, ticks), 0.25);
+            let gain = capped_speed(6., hardness, ticks) / hardness / 30.;
+            let mut progress = 0.;
+            for _ in 1..expected {
+                progress += gain;
+            }
+            assert!(progress < 1. && progress + gain >= 1., "{expected} ticks");
+        }
+    }
+
     #[test]
     fn upper_log_checks_preserve_protection_and_only_exempt_the_probed_log() {
         let log = [0, 138, 0];

@@ -234,7 +234,7 @@ fn a_shared_hearth_supports_cooking_without_ignition_credit() {
         .iter()
         .position(|m| m.action == "spit" && !m.inputs[0].has(PORK))
         .unwrap();
-    j.apply(Action::Demo(Lesson::Recipe(hidden)), false);
+    j.apply(Action::Demo(Lesson::Method(hidden)), false);
     assert!(j.player.is_some());
     assert!(j.book.practice.len() == 1);
 }

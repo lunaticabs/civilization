@@ -1,5 +1,7 @@
 //! Civilization native mod for Horizon (Minecraft 26.4.1 in Rust).
+mod feature_config;
 mod forage;
+mod game_tests;
 mod hearth;
 mod journal;
 mod knapping;
@@ -8,6 +10,8 @@ mod outcrop;
 mod paleo;
 mod rubble;
 mod stance;
+#[cfg(test)]
+mod test_world;
 mod tinder;
 mod tools;
 mod trees;
@@ -27,6 +31,35 @@ fn declare_items(event: &mut ItemsEvent<'_>) {
     hearth::items(event);
     tinder::items(event);
     paleo::items(event);
+}
+
+#[cfg(test)]
+fn test_items<const N: usize>(
+    ids: [&str; N],
+) -> (mod_api::testing::FakeHost, [mod_api::ItemKey; N]) {
+    use mod_api::{Identifier, prelude::ItemsHost, testing::FakeHost};
+    let mut host = FakeHost::new();
+    let ids = ids.map(|id| Identifier::parse(id).unwrap());
+    host.registries.resolve_items(ids.iter().cloned()).unwrap();
+    let keys = ids.map(|id| host.item_key(&id).unwrap());
+    (host, keys)
+}
+
+// Enumerate short histories in increasing length so the first counterexample
+// is directly replayable. No runtime RNG or external property-test runner.
+#[cfg(test)]
+fn test_sequences<T: Copy>(actions: &[T], max_len: u32, mut check: impl FnMut(&[T])) {
+    let mut steps = Vec::new();
+    for len in 1..=max_len {
+        for mut n in 0..actions.len().pow(len) {
+            steps.clear();
+            for _ in 0..len {
+                steps.push(actions[n % actions.len()]);
+                n /= actions.len();
+            }
+            check(&steps);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -77,7 +110,7 @@ impl Hooks for Mod {
         h: &mut dyn ServerHost,
         e: &mut mod_api::EntityJoinLevelEvent,
     ) -> Flow {
-        wildlife::restore_health_cap(h, e);
+        wildlife::join(h, e);
         Flow::Continue
     }
     fn mob_spawn_placement_check(
@@ -262,7 +295,17 @@ impl Hooks for Mod {
         declare_items(event);
     }
 
-    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+    fn register_game_tests(
+        &self,
+        _: &dyn mod_api::Host,
+        event: &mut mod_api::RegisterGameTestsEvent<'_>,
+    ) {
+        if game_tests::ENABLED.get() == Some(&true) {
+            game_tests::register(event.functions).expect("register Civilization GameTests");
+        }
+    }
+    fn register(&self, r: &mut dyn Registrar, context: &RegistrationContext) {
+        let _ = game_tests::ENABLED.set(context.game_tests_enabled());
         trees::chop::register(r);
         trees::growth::register(r);
         trees::fall::register(r);
@@ -337,6 +380,7 @@ impl Hooks for Mod {
     }
     fn level_tick_post(&self, host: HostSide, e: &mut mod_api::LevelTickPostEvent) {
         if let HostSide::Server(h) = host {
+            wildlife::tick(h, e.level);
             trees::placed::commit(h, e.level);
             trees::growth::tick(h, e.level);
         }
@@ -548,25 +592,8 @@ impl Hooks for Mod {
     }
 
     fn item_crafted(&self, h: &mut dyn ServerHost, e: &mut mod_api::ItemCraftedEvent<'_>) {
-        let id = e.stack.item().id(h);
-        if e.recipe == "civilization:whittle_stick" && id == "minecraft:stick" {
-            if let Some(p) = h.player(e.player) {
-                journal::master(h, p, &id);
-            }
-        } else if id.starts_with("civilization:")
-            && let Some(p) = h.player(e.player)
-        {
-            if id == "civilization:firewood" {
-                journal::practice(h, p, "unpack");
-            } else {
-                journal::result(h, p, &id, Some("craft"));
-                if id == paleo::lighting::TORCH && paleo::lighting::treated(e.stack) {
-                    journal::practice(h, p, "coat");
-                }
-                if paleo::haft::bonded(e.stack) {
-                    journal::practice(h, p, &format!("bond/{id}"));
-                }
-            }
+        if let Some(p) = h.player(e.player) {
+            journal::crafted(h, p, e.recipe, e.stack);
         }
     }
 
@@ -626,6 +653,13 @@ impl Hooks for Mod {
     }
     fn attack_entity(&self, h: &mut dyn ServerHost, e: &mut mod_api::AttackEntityEvent) -> Flow {
         wildlife::hunt::attack(h, e)
+    }
+    fn living_damage_post(
+        &self,
+        h: &mut dyn mod_api::LevelRandomHost,
+        e: &mut mod_api::LivingDamagePostEvent,
+    ) {
+        wildlife::damage(h, e);
     }
     fn living_death_post(&self, h: &mut dyn ServerHost, e: &mut mod_api::LivingDeathPostEvent) {
         wildlife::death(h, e.entity);

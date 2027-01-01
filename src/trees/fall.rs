@@ -63,6 +63,21 @@ impl Pose {
     fn pivot(&self) -> [f64; 3] {
         [self.x as f64 + 0.5, self.y as f64, self.z as f64 + 0.5]
     }
+    fn landing(&self, pos: Pos, m: [[f32; 3]; 3]) -> Pos {
+        let cut = self.cut();
+        let delta =
+            std::array::from_fn(|i| (pos[i] - cut[i]) as f32 + if i == 1 { 0.5 } else { 0. });
+        let offset = rotate(m, delta);
+        let pivot = self.pivot();
+        let mut at = std::array::from_fn(|i| (pivot[i] + offset[i] as f64).floor() as i32);
+        at[1] = at[1].max(cut[1]);
+        at
+    }
+
+    fn finished(&self, now: i64) -> bool {
+        now >= self.start + i64::from(self.duration)
+    }
+
     // Rotation about the horizontal axis perpendicular to the fall direction.
     fn rotation(&self, t: f32) -> [[f32; 3]; 3] {
         let t = t.clamp(0., 1.);
@@ -184,12 +199,7 @@ impl Tree {
         let mut tip = cut;
         let mut top = cut[1];
         for (pos, stack) in self.drops {
-            let delta =
-                std::array::from_fn(|i| (pos[i] - cut[i]) as f32 + if i == 1 { 0.5 } else { 0. });
-            let offset = rotate(m, delta);
-            let pivot = self.pose.pivot();
-            let mut at = std::array::from_fn(|i| (pivot[i] + offset[i] as f64).floor() as i32);
-            at[1] = at[1].max(cut[1]);
+            let mut at = self.pose.landing(pos, m);
             // The canopy may pass through terrain. Keep the loot accessible.
             for _ in 0..8 {
                 let Some(s) = level.block_state(h, at) else {
@@ -241,7 +251,7 @@ pub(super) fn tick(h: &mut dyn ServerHost, flush: bool) {
             || tree
                 .level
                 .game_time(h)
-                .is_none_or(|now| now >= tree.pose.start + i64::from(tree.pose.duration))
+                .is_none_or(|now| tree.pose.finished(now))
         {
             tree.release(h);
         } else {
@@ -382,6 +392,22 @@ mod tests {
     }
 
     #[test]
+    fn loot_lands_away_from_the_player_at_the_height_of_the_cut() {
+        let level = mod_api::testing::FakeHost::new().level.level();
+        let cut = [-7, 64, 21];
+        let tip = [-7, 68, 21];
+        for (player, landing) in [
+            ([-10.5, 65., 18.5], [-3, 64, 24]),
+            ([-2.5, 65., 24.5], [-11, 64, 18]),
+        ] {
+            let p = Tree::new(level, cut, player, 5, 200).pose;
+            assert_eq!(p.landing(tip, p.rotation(0.)), tip);
+            assert_eq!(p.landing(cut, p.rotation(1.)), cut);
+            assert_eq!(p.landing(tip, p.rotation(1.)), landing);
+        }
+    }
+
+    #[test]
     fn canopy_and_trunk_rotate_together_to_horizontal() {
         for (x, z) in [(1., 0.), (0., -1.), (-0.6, 0.8)] {
             let p = pose(x, z);
@@ -399,6 +425,59 @@ mod tests {
                 let b = rotate(r, [2., 8., -1.]);
                 let d: f32 = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum();
                 assert!((d - 54.).abs() < 0.0001);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod module_tests {
+    use super::*;
+    use crate::test_world::TestWorld;
+    use crate::trees::{Cell::*, plan_cut, unsupported};
+
+    #[test]
+    fn a_cut_keeps_the_stump_and_delays_trunk_and_unsupported_canopy_loot_until_landing() {
+        let mut w = TestWorld::new(1);
+        let cut = [0, 1, 0];
+        let mut read = |p: Pos| match p {
+            [0, -1, 0] => Ground,
+            [0, 0 | 2..=4, 0] => Log,
+            [0, 5, 0] => Leaf(1),
+            [0, 6, 0] => Leaf(2),
+            _ => Other,
+        };
+        let plan = plan_cut(cut, &mut read).unwrap();
+        assert_eq!(plan.logs, [[0, 4, 0], [0, 3, 0], [0, 2, 0]]);
+        assert_eq!(plan.height, 4);
+        let mut tree = Tree::new(
+            w.host.level.level(),
+            cut,
+            [-3., 1., 0.5],
+            plan.height,
+            w.now,
+        );
+        for pos in std::iter::once(cut).chain(plan.logs) {
+            tree.collect(pos, [ItemStack::of(w.key("civilization:firewood"))]);
+        }
+        for pos in plan.leaves {
+            // The upper leaf retained support from a neighboring tree.
+            let distance = if pos[1] == 5 { "7" } else { "3" };
+            if unsupported(Some(distance), Some("false")) {
+                tree.collect(pos, [ItemStack::of(w.key("minecraft:stick"))]);
+            }
+        }
+        w.advance(tree.pose.duration as u32 - 1);
+        assert!(!tree.pose.finished(w.now));
+        w.advance(1);
+        assert!(tree.pose.finished(w.now));
+        assert_eq!(tree.drops.len(), 5);
+        let rotation = tree.pose.rotation(1.);
+        for (pos, _) in tree.drops {
+            let at = tree.pose.landing(pos, rotation);
+            assert!(at[0] >= cut[0] && at[1] >= cut[1], "{pos:?} -> {at:?}");
+            if pos[1] > 1 {
+                assert!(at[0] > cut[0]);
             }
         }
     }

@@ -4,7 +4,7 @@ use crate::lang::{number, resolve};
 impl Lesson {
     pub(super) fn recipe(self) -> Option<&'static Method> {
         match self {
-            Self::Recipe(i) => Some(&methods()[i]),
+            Self::Method(i) => Some(&methods()[i]),
             _ => None,
         }
     }
@@ -12,7 +12,7 @@ impl Lesson {
         match self {
             Self::Stone => "knap",
             Self::Fire => "drill",
-            Self::Recipe(i) => methods()[i].action,
+            Self::Method(i) => methods()[i].action,
         }
     }
 }
@@ -70,14 +70,14 @@ impl Player {
                     r,
                     if hot {
                         0xffeead65
-                    } else if self.lesson == Lesson::Recipe(i) {
+                    } else if self.lesson == Lesson::Method(i) {
                         0xffffdb90
                     } else {
                         0xff415655
                     },
                 );
                 item(p, h, id, dx + 2., dy + 2., 16.);
-                p.hits.push((r, Action::Demo(Lesson::Recipe(i))));
+                p.hits.push((r, Action::Demo(Lesson::Method(i))));
             }
             let name = title(h, hover.unwrap_or(raw));
             let label = p.fit(&name, w * 0.39);
@@ -92,7 +92,7 @@ impl Player {
                 else {
                     continue;
                 };
-                let lesson = Lesson::Recipe(recipe);
+                let lesson = Lesson::Method(recipe);
                 p.button(
                     [x + 6., y + 20. + i as f32 * 19., 58., 17.],
                     &tr(h, &format!("demo.{action}")),
@@ -187,7 +187,7 @@ mod tests {
                 ["drill", "cook", "demo.harden"]
             );
             let lesson = links[if m.cooking() { 1 } else { 2 }];
-            assert!(lesson == Lesson::Recipe(i));
+            assert!(lesson == Lesson::Method(i));
             j.apply(Action::Demo(lesson), false);
             j.demo_key("right");
             j.demo_key("escape");

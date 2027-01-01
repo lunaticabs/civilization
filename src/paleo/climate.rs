@@ -30,6 +30,12 @@ struct Reading {
     chilled: bool,
 }
 
+impl Reading {
+    fn causes_exhaustion(self) -> bool {
+        self.chilled || (self.value >= HOT && self.cause == Cause::Sun)
+    }
+}
+
 const BODY: AttachmentType<Option<Reading>> = AttachmentType {
     namespace: "civilization",
     name: "thermal_comfort",
@@ -244,7 +250,7 @@ pub(super) fn tick(h: &mut dyn ServerHost, p: PlayerRef, l: LevelRef, now: i64) 
         .flatten()
         .flatten();
     let next = sample(h, p, l, last.map_or(0, |r| r.value));
-    if next.is_some_and(|r| r.chilled || (r.value >= HOT && r.cause == Cause::Sun)) {
+    if next.is_some_and(Reading::causes_exhaustion) {
         p.add_exhaustion(h, 0.025);
     }
     let chilled = next.is_some_and(|r| r.chilled);
@@ -340,6 +346,40 @@ fn draw(d: &mut dyn DrawContext, value: i32) {
         _ => 0xfffff8e6,
     };
     d.text_scaled(&number, [x + WIDTH + 2., y], ink, true, 2. / 3.);
+}
+
+#[cfg(test)]
+impl crate::test_world::TestWorld {
+    // One ordinary lowland climate sample. Weather, equipment and nearby
+    // hearths come from the scenario; Exposure owns the temperature rules.
+    pub fn temperature(
+        &self,
+        player: u128,
+        pos: [i32; 3],
+        swimming: bool,
+        last: i32,
+    ) -> (i32, bool) {
+        let chest = self
+            .slot(player, 102)
+            .map(|s| s.item().id(&self.host))
+            .unwrap_or_default();
+        let next = Exposure {
+            climate: Climate {
+                temperature: 0.8,
+                downfall: 0.4,
+            },
+            altitude: 0.,
+            night: night_fraction(self.now),
+            shade: false,
+            rain: self.raining,
+            swimming,
+            fire: self.warm_at(pos),
+            cloak: rainproof(&chest),
+            coat: chest == "civilization:fur_coat",
+        }
+        .advance(last);
+        (next.value, next.chilled)
+    }
 }
 
 #[cfg(test)]
@@ -444,6 +484,7 @@ mod tests {
         };
         assert!((at(-4.).temperature - 0.8).abs() < 0.001);
         assert_eq!(at(-4.).downfall, 0.5);
+        assert_eq!(at(-2.).downfall, 0.25);
         assert!((at(-0.001).temperature - at(0.001).temperature).abs() < 0.001);
         for step in 0..200 {
             let t = step as f32 * 0.01;
@@ -461,10 +502,66 @@ mod tests {
     }
 
     #[test]
+    fn climate_weights_both_axes_and_falls_back_to_the_loaded_player_cell() {
+        let pos = [-2., 65.5, 2.];
+        let sample = Climate::around(pos, |[x, _, z]| {
+            Some(Climate {
+                temperature: if x == 0 { 1. } else { 0. },
+                downfall: if z == 8 { 1. } else { 0. },
+            })
+        })
+        .unwrap();
+        assert_eq!((sample.temperature, sample.downfall), (0.75, 0.25));
+        let local = Climate::around(pos, |p| (p == [-2, 65, 2]).then_some(sample)).unwrap();
+        assert_eq!((local.temperature, local.downfall), (0.75, 0.25));
+        assert!(Climate::around(pos, |_| None).is_none());
+        Climate::around([8., 65., -8.], |p| {
+            assert_eq!(p, [8, 65, -8], "queried a zero-weight neighbour");
+            Some(sample)
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn snow_height_and_heat_begin_at_distinct_thresholds() {
+        assert!(outside(0.149, 0.4).target().1 == Cause::Snow);
+        assert!(outside(0.15, 0.4).target().1 == Cause::Air);
+        let mut air = outside(0.8, 0.4);
+        air.altitude = 17.;
+        assert!(air.target() == (0, Cause::Air));
+        air.altitude = 77.;
+        assert!(air.target() == (-38, Cause::Height));
+        assert!(outside(1.69, 0.).target() == (64, Cause::Air));
+        let hot = outside(1.7, 0.);
+        assert!(hot.target() == (65, Cause::Sun));
+        assert!(!hot.advance(62).causes_exhaustion());
+        assert!(hot.advance(63).causes_exhaustion());
+    }
+
+    #[test]
+    fn chill_requires_both_body_and_air_to_be_cold_and_recovery_is_faster() {
+        let cold = outside(0.07, 0.4);
+        assert_eq!(cold.target().0, -55);
+        assert!(!cold.advance(-52).chilled);
+        assert!(cold.advance(-53).chilled);
+        assert_eq!(cold.advance(12).value, 7);
+        assert_eq!(cold.advance(-55).trend, 0);
+        let recovering = outside(0.08, 0.4).advance(-70);
+        assert_eq!(recovering.value, -65);
+        assert!(!recovering.chilled);
+    }
+
+    #[test]
     fn wet_nights_have_a_grace_period_and_quick_relief() {
         let mut env = outside(0.8, 0.4);
-        env.night = 1.;
         env.rain = true;
+        assert!(env.target() == (-36, Cause::Rain));
+        env.night = night_fraction(12000);
+        assert!(env.target() == (-59, Cause::Rain));
+        env.night = 1.;
+        assert!(env.target() == (-82, Cause::Rain));
+        env.coat = true;
+        assert!(env.target() == (-82, Cause::Rain));
         let mut value = 0;
         for _ in 0..27 {
             let r = env.advance(value);
@@ -472,11 +569,13 @@ mod tests {
             value = r.value;
         }
         let cold = env.advance(value);
-        assert!(cold.chilled);
+        assert!(cold.chilled && cold.causes_exhaustion());
         env.fire = true;
         let warming = env.advance(-80);
         assert!(!warming.chilled && warming.trend > 0 && warming.cause == Cause::Hearth);
         assert_eq!(warming.value, -72);
+        env.swimming = true;
+        assert!(env.target() == (-84, Cause::Water));
     }
 
     #[test]
@@ -509,6 +608,8 @@ mod tests {
             env.coat = true;
             assert!(env.target().0 > COLD && env.target().1 == Cause::Coat);
             assert!(!env.advance(cold).chilled);
+            env.shade = true;
+            assert!(env.target().1 == Cause::Coat);
         }
         assert!(!rainproof("civilization:fur_coat"));
     }
@@ -518,6 +619,8 @@ mod tests {
         let mut env = outside(2., 0.);
         let (hot, _) = env.target();
         assert!(hot >= HOT);
+        env.fire = true;
+        assert_eq!(env.target().0, hot);
         let sun = env.advance(hot);
         assert!(!sun.chilled && sun.value >= HOT && sun.cause == Cause::Sun);
         env.coat = true;
@@ -525,6 +628,7 @@ mod tests {
         env.shade = true;
         let cool = env.advance(hot);
         assert!(cool.trend < 0 && cool.value < hot && cool.cause == Cause::Shade);
+        assert!(!cool.causes_exhaustion());
         env.swimming = true;
         assert!(env.target().0.abs() <= 1);
     }

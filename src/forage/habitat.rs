@@ -325,6 +325,10 @@ fn yields(kind: Kind, digging: bool, empty: bool, roll: u32) -> bool {
     }
 }
 pub fn drops(l: &dyn LevelHost, e: &mut BlockDropsEvent) {
+    harvest(l, e, key)
+}
+
+fn harvest(l: &dyn LevelHost, e: &mut BlockDropsEvent, key: impl Fn(&str) -> Option<ItemKey>) {
     let Some(id) = l.state_block(e.state) else {
         return;
     };
@@ -348,7 +352,7 @@ pub fn drops(l: &dyn LevelHost, e: &mut BlockDropsEvent) {
         }
         _ => None,
     };
-    if let Some(item) = remove.and_then(key) {
+    if let Some(item) = remove.and_then(&key) {
         e.drops.retain(|d| d.stack.item() != item);
     }
     let [x, y, z] = [e.pos.x, e.pos.y, e.pos.z];
@@ -397,10 +401,8 @@ struct Patch {
     water: BlockKey,
     ground: Vec<BlockKey>,
 }
-pub(super) fn register(r: &mut dyn Registrar) {
-    for s in SITES {
-        let plant = r.block_key(s.block);
-        r.block_part(plant, Plant(s.kind));
+impl Patch {
+    fn new(r: &mut dyn Registrar, s: &Site) -> Self {
         let soils = match s.kind {
             Clam => "sand gravel mud dirt clay",
             _ if matches!(s.food, "prickly_pear" | "bitumen") => {
@@ -408,8 +410,8 @@ pub(super) fn register(r: &mut dyn Registrar) {
             }
             _ => "grass_block dirt coarse_dirt podzol rooted_dirt mud moss_block mycelium",
         };
-        let patch = Patch {
-            plant,
+        Self {
+            plant: r.block_key(s.block),
             kind: s.kind,
             under_spruce: s.food == "pine_cone",
             water: r.block_key("minecraft:water"),
@@ -417,7 +419,13 @@ pub(super) fn register(r: &mut dyn Registrar) {
                 .split_whitespace()
                 .map(|b| r.block_key(&format!("minecraft:{b}")))
                 .collect(),
-        };
+        }
+    }
+}
+pub(super) fn register(r: &mut dyn Registrar) {
+    for s in SITES {
+        let patch = Patch::new(r, s);
+        r.block_part(patch.plant, Plant(s.kind));
         r.register_feature_type(s.block, vec![], patch);
         let ids: Vec<_> = s
             .biomes
@@ -490,38 +498,4 @@ impl FeatureType for Patch {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn harvest_requires_the_right_tool() {
-        for n in 0..5 {
-            assert!(!yields(Bush, true, false, n));
-            assert!(!yields(Root, false, true, n));
-            assert!(yields(Root, true, false, n));
-            assert!(yields(Clam, true, false, n));
-            assert!(!yields(Clam, false, false, n));
-            assert!(yields(Litter, false, true, n));
-        }
-        assert_eq!((0..5).filter(|&n| yields(Clam, false, true, n)).count(), 1);
-    }
-    #[test]
-    fn only_seven_bushes_regrow() {
-        let mut declared = vec![];
-        blocks(&mut BlocksEvent {
-            blocks: &mut declared,
-        });
-        assert_eq!(declared.len(), 13);
-        assert_eq!(
-            declared
-                .iter()
-                .filter(|b| b.properties.random_ticks.is_some())
-                .count(),
-            7
-        );
-        for (b, s) in declared.iter().zip(SITES) {
-            assert_eq!(b.default_state.contains_key("fruited"), s.kind == Bush);
-            assert_eq!(b.default_state.contains_key("waterlogged"), s.kind == Clam);
-            assert!(s.food == "bitumen" || FOODS.iter().any(|f| f.0 == s.food));
-        }
-    }
-}
+mod tests;

@@ -326,18 +326,21 @@ pub fn flush(h: &mut dyn ServerHost) {
     }
     fall::tick(h, true);
 }
-pub fn tick(h: &mut dyn ServerHost) {
-    fall::tick(h, false);
-    // Drop the lock before invoking the host: destruction re-enters block_drops.
-    let ready: Vec<_> = PENDING
+// Drop the lock before invoking the host: destruction re-enters block_drops.
+fn settled() -> Vec<Pending> {
+    PENDING
         .lock()
         .unwrap()
         .extract_if(.., |job| {
             job.ticks -= 1;
             job.ticks == 0
         })
-        .collect();
-    for mut job in ready {
+        .collect()
+}
+
+pub fn tick(h: &mut dyn ServerHost) {
+    fall::tick(h, false);
+    for mut job in settled() {
         let l = job.level;
         let p = h
             .player(job.player)
@@ -374,6 +377,35 @@ pub fn tick(h: &mut dyn ServerHost) {
     }
 }
 
+struct CutPlan {
+    logs: Vec<Pos>,
+    leaves: Vec<Pos>,
+    height: i32,
+}
+
+fn plan_cut(cut: Pos, read: &mut impl FnMut(Pos) -> Cell) -> Option<CutPlan> {
+    let stand = scan(cut, read)?;
+    if !stand.crown {
+        return None;
+    }
+    let mut logs = stand.above(cut);
+    let leaves = canopy(&logs, read)?;
+    if leaves.is_empty() {
+        return None;
+    }
+    // The player has already broken the cut. Only dismantle what remains,
+    // from the top down, and include the cut in the height used for the fall.
+    logs.remove(&cut);
+    let mut logs = Vec::from_iter(logs);
+    logs.sort_unstable_by_key(|pos| std::cmp::Reverse(pos[1]));
+    let height = logs.first().map_or(1, |top| top[1] - cut[1] + 1);
+    Some(CutPlan {
+        logs,
+        leaves,
+        height,
+    })
+}
+
 pub fn fell(h: &mut dyn ServerHost, e: &PlayerDestroyedBlockEvent) -> Option<()> {
     let id = e.state.block().id(h);
     let tree = species(&id)?;
@@ -389,25 +421,11 @@ pub fn fell(h: &mut dyn ServerHost, e: &PlayerDestroyedBlockEvent) -> Option<()>
     if placed::Index::default().contains(h, e.pos) {
         return None;
     }
-    let (mut logs, leaves) = {
-        let mut read = snapshot(h, l, tree);
-        let stand = scan(e.pos, &mut read)?;
-        if !stand.crown {
-            return None;
-        }
-        let mut logs = stand.above(e.pos);
-        let leaves = canopy(&logs, &mut read)?;
-        if leaves.is_empty() {
-            return None;
-        }
-        logs.remove(&e.pos);
-        (logs.into_iter().collect::<Vec<_>>(), leaves)
-    };
-    let height = logs
-        .iter()
-        .map(|pos| pos[1] - e.pos[1] + 1)
-        .max()
-        .unwrap_or(1);
+    let CutPlan {
+        logs,
+        leaves,
+        height,
+    } = plan_cut(e.pos, &mut snapshot(h, l, tree))?;
     let mut job = Pending {
         cut: e.pos,
         tree: fall::Tree::new(
@@ -426,7 +444,6 @@ pub fn fell(h: &mut dyn ServerHost, e: &PlayerDestroyedBlockEvent) -> Option<()>
             .map(|pos| Some((pos, l.block_state(h, pos)?.block())))
             .collect::<Option<_>>()?,
     };
-    logs.sort_unstable_by_key(|pos| std::cmp::Reverse(pos[1]));
     for &pos in &logs {
         if !p.may_interact(h, pos)? || chop::check_log(p.uuid(), pos, || p.break_canceled(h, pos))?
         {
@@ -466,6 +483,7 @@ mod tests {
         assert!(!can_fell("civilization:flint_knife"));
         assert!(can_fell("minecraft:stone_axe"));
         assert!(can_fell("minecraft:iron_axe"));
+        assert!(can_fell("other:iron_crude_axe"));
     }
 
     fn world(blocks: HashMap<Pos, Cell>) -> impl FnMut(Pos) -> Cell {
@@ -517,6 +535,23 @@ mod tests {
         blocks.remove(&cut);
         let s = scan(cut, &mut world(blocks)).unwrap();
         assert_eq!(s.above(cut).len(), 16);
+    }
+
+    #[test]
+    fn four_stumps_with_a_gap_in_the_second_layer_are_separate_trunks() {
+        let mut blocks = HashMap::new();
+        for x in 0..2 {
+            for z in 0..2 {
+                blocks.insert([x, 0, z], Log);
+                blocks.insert([x, 1, z], Log);
+            }
+        }
+        blocks.remove(&[1, 1, 1]);
+        blocks.insert([1, 2, 1], Log); // A diagonal branch, no third consecutive log.
+        let cut = [0; 3];
+        let stand = scan(cut, &mut world(blocks)).unwrap();
+        assert!(!stand.standing());
+        assert_eq!(stand.above(cut), HashSet::from([cut, [0, 1, 0]]));
     }
 
     #[test]
@@ -612,3 +647,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod felling_tests;

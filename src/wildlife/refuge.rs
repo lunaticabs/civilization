@@ -197,7 +197,7 @@ impl Shelter {
                 // Leave irregular footholds and partial ribs either side of
                 // the central passage, rather than a level rectangular cut.
                 let seam = (self.seed as u64).rotate_left((depth * 5 + side).rem_euclid(64) as u32);
-                let ledge = side.abs() >= 2 && (height == 1 || seam % 4 == 0);
+                let ledge = side.abs() >= 2 && (height == 1 || seam.is_multiple_of(4));
                 if ledge && top <= 2 {
                     continue;
                 }
@@ -227,7 +227,7 @@ impl Shelter {
                     {
                         edits.push((
                             roof,
-                            if (seam >> 3) % 5 == 0 {
+                            if (seam >> 3).is_multiple_of(5) {
                                 andesite
                             } else {
                                 stone
@@ -340,6 +340,9 @@ pub(super) fn entrance(h: &dyn Host, a: EntityRef) -> Option<Den> {
 }
 
 #[cfg(test)]
+mod generation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -348,6 +351,8 @@ mod tests {
         assert_eq!(slope([70; 4], 63), None);
         assert_eq!(slope([74, 70, 70, 70], 63), None);
         assert_eq!(slope([89, 63, 63, 63], 63), None);
+        // A 16-block climb wins over the taller but gentler 10-block climb.
+        assert_eq!(slope([80, 90, 64, 80], 63), Some(0));
         for dir in 0..4 {
             let mut edges = [72; 4];
             edges[dir] += 5;
@@ -379,6 +384,8 @@ mod tests {
             };
             let inside = den.point(7.);
             assert_eq!(den.escape(inside), Some(den.point(-3.)));
+            assert_eq!(den.escape(den.gate), Some(den.point(-3.)));
+            assert_eq!(den.escape(den.point(-1.)), None);
             assert_eq!(den.escape(den.point(-2.)), None);
             assert_eq!(den.escape(den.point(18.)), None);
             assert_eq!(

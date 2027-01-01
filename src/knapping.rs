@@ -12,7 +12,7 @@
 //!    - Sweet-spot center (40%): Perfect (+1 progress, +2 quality)
 //!    - Sweet-spot edge (60%): Good (+1 progress, +1 quality)
 //!    - Outside: Miss (+1 flaw; non-flake targets shatter cleanly with direct rock loss at max flaws)
-//!    Hammerstones have a probabilistic consumption chance per valid strike.
+//!    - Each valid strike can consume the hammerstone.
 //! 4. At `stage == 4`, right-click (or break) collects the finished head/flake with quality tier.
 pub(crate) mod window;
 
@@ -58,8 +58,8 @@ pub fn is_player_knapping(uuid: u128) -> bool {
     ACTIVE_KNAPPERS.lock().unwrap().contains_key(&uuid)
 }
 
-fn in_reach(host: &dyn ServerHost, player: mod_api::PlayerRef, pos: [i32; 3]) -> bool {
-    player.entity().position(host).is_some_and(|p| {
+fn in_reach(position: Option<[f64; 3]>, pos: [i32; 3]) -> bool {
+    position.is_some_and(|p| {
         let dx = p[0] - (f64::from(pos[0]) + 0.5);
         let dy = p[1] - (f64::from(pos[1]) + 0.25);
         let dz = p[2] - (f64::from(pos[2]) + 0.5);
@@ -354,10 +354,7 @@ fn build_output_stack(
     flaws: i32,
 ) -> Option<ItemStack> {
     let key = *KNAPPING_KEYS.get()?.outputs.get(&(mat, target))?;
-    let mut stack = ItemStack::new(key, 1)?;
-    let hits = hits_required(mat, target);
-    let quality = Quality::from_score(score, hits, flaws);
-
+    let (mut stack, quality) = knapped_item(key, mat, target, score, flaws);
     let title = quality.title(mat, target);
     let lore = vec![
         Text::translate("knapping.civilization.quality", vec![quality.label()]),
@@ -365,6 +362,18 @@ fn build_output_stack(
     ];
     let _ = stack.set_display(host, Some(&title), &lore);
 
+    Some(stack)
+}
+
+fn knapped_item(
+    key: ItemKey,
+    mat: Material,
+    target: Target,
+    score: i32,
+    flaws: i32,
+) -> (ItemStack, Quality) {
+    let mut stack = ItemStack::of(key);
+    let quality = Quality::from_score(score, hits_required(mat, target), flaws);
     crate::paleo::haft::mark(&mut stack, quality.durability_multiplier());
     if target == Target::Flake {
         let adjusted = ((base_flake_durability(mat) as f32) * quality.durability_multiplier())
@@ -375,7 +384,7 @@ fn build_output_stack(
             let _ = stack.apply_components(&patch);
         }
     }
-    Some(stack)
+    (stack, quality)
 }
 
 #[derive(Clone, Debug)]
@@ -766,15 +775,11 @@ impl BlockPart for KnappingCoreBlockPart {
         if event.click.hand != Hand::Main {
             return None;
         }
-        let Some(stack) = event.click.stack else {
-            return None;
-        };
+        let stack = event.click.stack?;
         let player = host.player(event.click.player)?;
         let level = player.level(host)?;
         let pos = event.click.pos;
-        let Some(be) = host.block_entity(level, pos) else {
-            return None;
-        };
+        let be = host.block_entity(level, pos)?;
         let mut core = be
             .data(host)
             .map(|d| CoreState::from_nbt(&d))
@@ -804,11 +809,9 @@ impl BlockPart for KnappingCoreBlockPart {
         }
 
         let uuid = player.uuid();
-        if let Some(owner) = core.active_player {
-            if owner != uuid {
-                let _ = player.action_bar(host, tr("knapping.civilization.busy"));
-                return Some(InteractionResult::Consume);
-            }
+        if core.active_player.is_some_and(|owner| owner != uuid) {
+            let _ = player.action_bar(host, tr("knapping.civilization.busy"));
+            return Some(InteractionResult::Consume);
         }
 
         let now = level.game_time(host).unwrap_or(0);
@@ -848,6 +851,79 @@ fn judged_phase(cursor: i32, reported: i32, step: i32) -> i32 {
     sample.min(2000 - sample)
 }
 
+struct Impact {
+    pitch: f32,
+    chips: i32,
+    chipped: bool,
+    hit: bool,
+}
+
+impl CoreState {
+    fn shattered(&self) -> bool {
+        self.target != Target::Flake && self.flaws >= self.material.max_flaws()
+    }
+
+    fn impact(
+        &mut self,
+        pos: [i32; 3],
+        now: i64,
+        cursor: i32,
+        is_creative: bool,
+    ) -> Option<Impact> {
+        // Ignore rapid accidental double taps during cooldown.
+        if now - self.last_strike_tick < STRIKE_COOLDOWN_TICKS {
+            return None;
+        }
+        self.last_strike_tick = now;
+        self.idle_ticks = 0;
+
+        let width = self.width();
+        let dist = (judged_phase(self.cursor(), cursor, self.material.phase_step())
+            - self.sweet_center)
+            .abs();
+        let center_half = width * 2 / 10; // Center 40% of sweet spot
+        let outer_half = width / 2;
+
+        let (pitch, chips) = if dist <= center_half {
+            self.progress += 1;
+            self.quality += 2;
+            self.feedback = "perfect".to_owned();
+            (1.65, 10)
+        } else if dist <= outer_half {
+            self.progress += 1;
+            self.quality += 1;
+            self.feedback = "hit".to_owned();
+            (1.25, 7)
+        } else {
+            self.flaws += 1;
+            self.feedback = "miss".to_owned();
+            (0.55, 4)
+        };
+        self.feedback_ticks = FEEDBACK_DURATION_TICKS;
+
+        // Probabilistic hammerstone consumption (survival only).
+        let chipped = !is_creative
+            && mix64(
+                (now as u64)
+                    ^ ((pos[0] as u64).wrapping_mul(31))
+                    ^ ((pos[2] as u64).wrapping_mul(97))
+                    ^ ((self.progress * 17 + self.flaws * 53) as u64),
+            ) % 100
+                < HAMMER_BREAK_PERCENT;
+
+        let hit = dist <= outer_half;
+        if hit && self.progress < hits_required(self.material, self.target) {
+            self.sweet_center = next_sweet_center(pos, now, self.progress, self.flaws);
+        }
+        Some(Impact {
+            pitch,
+            chips,
+            chipped,
+            hit,
+        })
+    }
+}
+
 fn strike(
     host: &mut dyn ServerHost,
     player: mod_api::PlayerRef,
@@ -855,7 +931,9 @@ fn strike(
     cursor: Option<i32>,
 ) -> Option<()> {
     let level = player.level(host)?;
-    if !in_reach(host, player, pos) || level.block(host, pos)? != KNAPPING_KEYS.get()?.core_block {
+    if !in_reach(player.entity().position(host), pos)
+        || level.block(host, pos)? != KNAPPING_KEYS.get()?.core_block
+    {
         return None;
     }
     let be = host.block_entity(level, pos)?;
@@ -873,60 +951,12 @@ fn strike(
         return None;
     }
     let now = level.game_time(host)?;
-    // Ignore rapid accidental double taps during cooldown.
-    if now - core.last_strike_tick < STRIKE_COOLDOWN_TICKS {
-        return None;
-    }
-    core.last_strike_tick = now;
-    core.idle_ticks = 0;
-
+    let impact = core.impact(pos, now, cursor, player.is_creative(host).unwrap_or(false))?;
     let living = LivingRef::new(player.entity());
     let _ = living.swing(host, Hand::Main, true);
-
-    let width = core.width();
-    let dist =
-        (judged_phase(core.cursor(), cursor, core.material.phase_step()) - core.sweet_center).abs();
-    let center_half = width * 2 / 10; // Center 40% of sweet spot
-    let outer_half = width / 2;
-
-    let sound_pitch;
-    let chip_count;
-    let mut chipped = false;
-
-    if dist <= center_half {
-        core.progress += 1;
-        core.quality += 2;
-        core.feedback = "perfect".to_owned();
-        sound_pitch = 1.65_f32;
-        chip_count = 10;
-    } else if dist <= outer_half {
-        core.progress += 1;
-        core.quality += 1;
-        core.feedback = "hit".to_owned();
-        sound_pitch = 1.25_f32;
-        chip_count = 7;
-    } else {
-        core.flaws += 1;
-        core.feedback = "miss".to_owned();
-        sound_pitch = 0.55_f32;
-        chip_count = 4;
-    }
-    core.feedback_ticks = FEEDBACK_DURATION_TICKS;
-
-    // Probabilistic hammerstone consumption (survival only).
-    let is_creative = player.is_creative(host).unwrap_or(false);
-    if !is_creative {
-        let roll = mix64(
-            (now as u64)
-                ^ ((pos[0] as u64).wrapping_mul(31))
-                ^ ((pos[2] as u64).wrapping_mul(97))
-                ^ ((core.progress * 17 + core.flaws * 53) as u64),
-        ) % 100;
-        if roll < HAMMER_BREAK_PERCENT {
-            let next_stack = stack.clone().shrink(1);
-            let _ = living.set_hand_item(host, Hand::Main, next_stack);
-            chipped = true;
-        }
+    let chipped = impact.chipped;
+    if chipped {
+        let _ = living.set_hand_item(host, Hand::Main, stack.shrink(1));
     }
 
     let center = [
@@ -936,7 +966,7 @@ fn strike(
     ];
 
     // Shatter check (flake is protected for new players; non-flake loses the rock directly).
-    if core.target != Target::Flake && core.flaws >= core.material.max_flaws() {
+    if core.shattered() {
         window::sync(host, player, &core, window::Action::Close);
         core.clear_session();
         spawn_chip_particles(host, level, pos, core.material, 18, 0.14);
@@ -965,14 +995,14 @@ fn strike(
         return Some(());
     }
 
-    spawn_chip_particles(host, level, pos, core.material, chip_count, 0.08);
+    spawn_chip_particles(host, level, pos, core.material, impact.chips, 0.08);
     let _ = level.play_sound(
         host,
         "minecraft:block.stone.hit",
         center,
         SoundSource::Blocks,
         0.7,
-        sound_pitch,
+        impact.pitch,
     );
 
     let hits = hits_required(core.material, core.target);
@@ -1002,8 +1032,7 @@ fn strike(
     }
 
     // Shift sweet spot after each successful hit so rhythm stays engaging.
-    if dist <= outer_half {
-        core.sweet_center = next_sweet_center(pos, now, core.progress, core.flaws);
+    if impact.hit {
         let next_stage = core.visual_stage().to_string();
         let _ = host.set_block_property(pos, "stage", &next_stage);
     }
@@ -1050,10 +1079,10 @@ impl BlockEntityPart for KnappingCoreEntityPart {
     }
 
     fn on_chunk_unloaded(&self, host: HostSide<'_>, event: &mut mod_api::OnChunkUnloadedEvent<'_>) {
-        if matches!(host, HostSide::Server(_)) {
-            if let Some(uuid) = CoreState::from_nbt(&event.entity.nbt).active_player {
-                ACTIVE_KNAPPERS.lock().unwrap().remove(&uuid);
-            }
+        if matches!(host, HostSide::Server(_))
+            && let Some(uuid) = CoreState::from_nbt(&event.entity.nbt).active_player
+        {
+            ACTIVE_KNAPPERS.lock().unwrap().remove(&uuid);
         }
     }
 
@@ -1090,13 +1119,12 @@ impl BlockEntityPart for KnappingCoreEntityPart {
         };
 
         let pos = event.pos;
-        let too_far =
-            !in_reach(host, player, pos) || player.level(host) != host.level(host.dimension());
+        let too_far = !in_reach(player.entity().position(host), pos)
+            || player.level(host) != host.level(host.dimension());
         let held = LivingRef::new(player.entity()).hand_item(host, Hand::Main);
         let has_hammer = held.is_some_and(|s| HAMMERSTONES.contains(&s.item().id(host).as_str()));
 
-        core.idle_ticks += 1;
-        if too_far || !has_hammer || core.idle_ticks >= SESSION_IDLE_LIMIT_TICKS {
+        if !core.tick_session(too_far, has_hammer) {
             window::sync(host, player, &core, window::Action::Close);
             core.clear_session();
             event.entity.nbt = core.to_nbt();
@@ -1104,17 +1132,25 @@ impl BlockEntityPart for KnappingCoreEntityPart {
             return;
         }
 
-        core.advance();
-
-        if core.feedback_ticks > 0 {
-            core.feedback_ticks -= 1;
-        }
-
         if core.idle_ticks % 5 == 0 {
             window::sync(host, player, &core, window::Action::Update);
         }
 
         event.entity.nbt = core.to_nbt();
+    }
+}
+
+impl CoreState {
+    fn tick_session(&mut self, too_far: bool, has_hammer: bool) -> bool {
+        self.idle_ticks += 1;
+        if too_far || !has_hammer || self.idle_ticks >= SESSION_IDLE_LIMIT_TICKS {
+            return false;
+        }
+        self.advance();
+        if self.feedback_ticks > 0 {
+            self.feedback_ticks -= 1;
+        }
+        true
     }
 }
 
@@ -1328,48 +1364,7 @@ pub fn register(r: &mut dyn Registrar) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn cursor_preserves_speed_across_turns_and_save_load() {
-        for material in Material::ALL {
-            let mut core = CoreState {
-                material,
-                ..Default::default()
-            };
-            for tick in 1..=200 {
-                core.advance();
-                core = CoreState::from_nbt(&core.to_nbt());
-                assert_eq!(core.cursor(), tick * material.phase_step() % 2000);
-            }
-        }
-    }
-
-    #[test]
-    fn compensation_is_bounded_even_at_turns_and_wrap() {
-        assert_eq!(judged_phase(15, 1980, 38), 20);
-        assert_eq!(judged_phase(1030, 990, 38), 990);
-        assert_eq!(judged_phase(1030, 530, 38), 970);
-        assert_eq!(judged_phase(500, 539, 38), 500);
-        assert_eq!(judged_phase(500, 386, 38), 386);
-        assert_eq!(judged_phase(500, 385, 38), 500);
-    }
-
-    #[test]
-    fn pause_preserves_work() {
-        let mut core = CoreState {
-            progress: 1,
-            quality: 2,
-            flaws: 1,
-            phase: 880,
-            ..Default::default()
-        };
-        core.clear_session();
-        let saved = CoreState::from_nbt(&core.to_nbt());
-        assert_eq!(
-            (saved.progress, saved.quality, saved.flaws, saved.cursor()),
-            (1, 2, 1, 0)
-        );
-    }
-}
+#[cfg(test)]
+pub(crate) mod headless;

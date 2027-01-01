@@ -376,13 +376,6 @@ impl SurfaceRubbleClusterFeature {
     }
 }
 
-fn get_string<'a>(context: &'a dyn FeatureContext, field: &str) -> Option<&'a str> {
-    match context.config().get(field)? {
-        DatapackValue::Text(text) => Some(text.as_str()),
-        _ => None,
-    }
-}
-
 fn get_int(context: &dyn FeatureContext, field: &str, fallback: i32) -> i32 {
     match context.config().get(field) {
         Some(DatapackValue::Int(value)) => i32::try_from(*value).unwrap_or(fallback),
@@ -394,19 +387,13 @@ fn try_place_rubble(
     feature: &SurfaceRubbleClusterFeature,
     context: &mut dyn FeatureContext,
     rubble_block: BlockKey,
-    x: i32,
-    z: i32,
-    origin_y: i32,
-    min_y: i32,
-    max_y: i32,
+    [x, z]: [i32; 2],
+    allowed_y: &std::ops::RangeInclusive<i32>,
     count_str: &'static str,
     facing: &'static str,
 ) -> Option<i32> {
     let y = context.height(HeightmapType::MotionBlockingNoLeaves, x, z)?;
-    if y <= min_y || y >= max_y {
-        return None;
-    }
-    if (y - origin_y).abs() > 2 {
+    if !allowed_y.contains(&y) {
         return None;
     }
 
@@ -456,7 +443,8 @@ impl FeatureType for SurfaceRubbleClusterFeature {
         context: &mut dyn FeatureContext,
         origin: [i32; 3],
     ) -> Result<bool, FeatureError> {
-        let Some(block_id) = get_string(context, "block").map(str::to_owned) else {
+        let Some(block_id) = crate::feature_config::text(context, "block").map(str::to_owned)
+        else {
             return Ok(false);
         };
         let Some(rubble_block) = self.resolve_rubble(&block_id) else {
@@ -477,6 +465,10 @@ impl FeatureType for SurfaceRubbleClusterFeature {
         if anchor_y <= min_y || anchor_y >= max_y {
             return Ok(false);
         }
+        // Keep every pile within two blocks of the anchor and strictly
+        // inside the build limits, leaving room for its support block.
+        let allowed_y =
+            anchor_y.saturating_sub(2).max(min_y + 1)..=anchor_y.saturating_add(2).min(max_y - 1);
 
         let target = context
             .random()
@@ -493,11 +485,8 @@ impl FeatureType for SurfaceRubbleClusterFeature {
             self,
             context,
             rubble_block,
-            ox,
-            oz,
-            anchor_y,
-            min_y,
-            max_y,
+            [ox, oz],
+            &allowed_y,
             center_count,
             center_facing,
         )
@@ -545,11 +534,8 @@ impl FeatureType for SurfaceRubbleClusterFeature {
                 self,
                 context,
                 rubble_block,
-                x,
-                z,
-                anchor_y,
-                min_y,
-                max_y,
+                [x, z],
+                &allowed_y,
                 count_str,
                 facing,
             )
@@ -793,3 +779,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod placement_tests;

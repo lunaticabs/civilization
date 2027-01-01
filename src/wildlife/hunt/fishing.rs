@@ -109,6 +109,10 @@ fn bait_priority(slot: u32, id: &str) -> Option<u32> {
     }
 }
 
+fn bite_time(roll: i32) -> i32 {
+    60 + roll.rem_euclid(9) * 5
+}
+
 fn cast(h: &mut dyn ServerHost, p: PlayerRef, rod: &ItemStack) -> Option<()> {
     let holder = Holder::Player(p.uuid());
     LINE.remove(h.attachments(), holder).ok()?;
@@ -139,7 +143,7 @@ fn cast(h: &mut dyn ServerHost, p: PlayerRef, rod: &ItemStack) -> Option<()> {
         hand,
         water: hit.block,
         point: hit.location,
-        bite: l.with_random(h, |rng| 60 + rng.next_int().rem_euclid(9) * 5)?,
+        bite: l.with_random(h, |rng| bite_time(rng.next_int()))?,
     };
     LINE.set(h.attachments(), holder, Some(line)).ok()?;
     if p.set_inventory_slot(h, slot, bait.shrink(1)).is_err() {
@@ -160,13 +164,22 @@ impl Line {
             return None;
         }
         let eye = p.entity().eye_position(h)?;
+        self.reaches_water(eye, |end| Some(surface(h, self.level, eye, end)?.block))
+            .then_some(())
+    }
+
+    fn reaches_water(
+        self,
+        eye: [f64; 3],
+        trace: impl FnOnce([f64; 3]) -> Option<[i32; 3]>,
+    ) -> bool {
         let d2 = (0..3)
             .map(|i| (eye[i] - self.point[i]).powi(2))
             .sum::<f64>();
         // Extend the same ray slightly through the surface. Moving its
         // endpoint straight down would hit a neighbouring block at seams.
         let end = std::array::from_fn(|i| self.point[i] + (self.point[i] - eye[i]) * 0.001);
-        (d2 <= REACH * REACH && surface(h, self.level, eye, end)?.block == self.water).then_some(())
+        d2 <= REACH * REACH && trace(end) == Some(self.water)
     }
 }
 
@@ -271,6 +284,38 @@ mod tests {
             "civilization:clam_shell",
         ] {
             assert_eq!(bait_priority(40, id), None);
+        }
+    }
+
+    #[test]
+    fn ten_blocks_is_in_reach_only_if_the_same_water_surface_is_unobstructed() {
+        let line = Line {
+            level: LevelRef::new(WorldEpoch::new(1), DimensionKey::OVERWORLD),
+            hand: Hand::Main,
+            water: [-4, 63, 7],
+            point: [-3.5, 64., 7.25],
+            bite: 75,
+        };
+        let eye = [-9.5, 72., 7.25];
+        assert!(line.reaches_water(eye, |end| {
+            // Continue just beyond the bobber in the same direction.
+            let [dx, dy, dz] = [end[0] + 3.5, end[1] - 64., end[2] - 7.25];
+            assert!(dx > 0. && dx < 0.02 && dy < 0.);
+            assert!((8. * dx + 6. * dy).abs() < 1e-10);
+            assert_eq!(dz, 0.);
+            Some(line.water)
+        }));
+        assert!(!line.reaches_water(eye, |_| None));
+        assert!(!line.reaches_water(eye, |_| Some([-3, 63, 7])));
+        assert!(!line.reaches_water([-9.5, 72., 7.26], |_| Some(line.water)));
+    }
+
+    #[test]
+    fn the_bite_can_start_at_every_quarter_second_from_three_to_five_seconds() {
+        for rolls in [-9..0, 0..9] {
+            let mut times = rolls.map(bite_time).collect::<Vec<_>>();
+            times.sort_unstable();
+            assert_eq!(times, [60, 65, 70, 75, 80, 85, 90, 95, 100]);
         }
     }
 

@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
+from native_stage import runtime_file
+
 
 OWNER = "lunaticabs"
 MOD = Path("target/horizon-mod/civilization.hmod")
@@ -47,7 +49,7 @@ def verify_package(report):
         if json.loads(package.read("uses.json"))["made_for"] != revision:
             raise SystemExit("uses.json was built against a different SDK")
         for path in sorted(paths):
-            if package.read(path) != Path(path).read_bytes():
+            if package.read(path) != runtime_file(path):
                 raise SystemExit(f"Source changed during build: {path}")
     return build, mixins, sdk["toolchain"]["rust"]
 
@@ -131,7 +133,7 @@ def prepare(tmp):
     test_install(tmp, index, package)
 
     host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
-    native = MOD.parent / "native" / revision[:12]
+    native = Path("target/dev/package/target/horizon-mod/native") / revision[:12]
     libs = [p for p in native.glob("*mod_civilization.*") if p.suffix in {".dylib", ".dll", ".so"}]
     if len(libs) != 1 or not libs[0].stat().st_size:
         raise SystemExit("No unique local native library found after build")

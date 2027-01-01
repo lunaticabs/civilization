@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from native_stage import runtime_file
+
 
 MOD = Path("target/horizon-mod/civilization.hmod")
 OUTPUT = Path("target/modpack/registry")
@@ -117,8 +119,8 @@ def package(*, install_here=False):
     sdk = json.loads(Path(".horizon/sdk/sdk.json").read_bytes())["build"]
     with ZipFile(MOD) as contents:
         revision = json.loads(contents.read("uses.json"))["made_for"]
-        for name in ("horizon-mod.toml", "Cargo.toml", "LICENSE"):
-            if name not in contents.namelist() or contents.read(name) != Path(name).read_bytes():
+        for name in ("horizon-mod.toml", "Cargo.toml", "Cargo.lock", "LICENSE"):
+            if name not in contents.namelist() or contents.read(name) != runtime_file(name):
                 raise SystemExit(f"Missing or outdated {name} in the mod. Run make pack.")
     if sdk["commit"] != revision or sdk["game"] != game:
         raise SystemExit("SDK, mod and game versions differ. Run make check before packing.")

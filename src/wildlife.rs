@@ -1,6 +1,6 @@
 //! Wild populations use the engine's mob pathfinding, damage and save format.
 mod behavior;
-pub(crate) use behavior::death;
+pub(crate) use behavior::{damage, death, tick};
 pub(crate) mod hunt;
 mod model;
 mod refuge;
@@ -19,6 +19,14 @@ pub(crate) enum Species {
     Deer,
 }
 use Species::*;
+
+/// Future per-wolf taming progress in [0, 1]. Only the taming system will
+/// own this value. Wild wolves have no progress or associated save data.
+#[allow(dead_code, reason = "Reserved for the taming system")]
+pub(crate) fn wolf_taming_level(_host: &mut dyn ServerHost, _wolf: EntityRef) -> f32 {
+    0.
+}
+
 struct Population {
     species: Species,
     id: &'static str,
@@ -95,40 +103,65 @@ pub(crate) fn animal(id: &str) -> Option<Species> {
     POPULATIONS.iter().find(|p| p.id == id).map(|p| p.species)
 }
 
-// Loading wolf NBT resets the untamed base to 8, clamping even a healthy bear.
-// Permanent modifiers survive that reset. Install ours before lowering the base
-// so the current health is never clamped during a fresh spawn.
-pub fn restore_health_cap(h: &mut dyn ServerHost, e: &EntityJoinLevelEvent) {
-    const HEALTH: &str = "minecraft:max_health";
-    const WOLF_BASE: f32 = 8.;
+pub(crate) fn join(h: &mut dyn ServerHost, e: &EntityJoinLevelEvent) {
     let Some(pop) = POPULATIONS.iter().find(|p| p.id == e.kind) else {
         return;
     };
     let Some(entity) = e.entity_ref(h) else {
         return;
     };
-    let living = LivingRef::new(entity);
+    // Loaded animals need a fresh schedule even when their health was already migrated.
+    behavior::track(h, entity, pop.species);
+    restore_health_cap(h, LivingRef::new(entity), pop, e.loaded_from_disk);
+}
+
+struct HealthChange {
+    bonus: f64,
+    base: Option<f64>,
+    refill: Option<f32>,
+}
+
+// Loading wolf NBT resets the untamed base to 8, clamping even a healthy bear.
+fn health_change(
+    max: f32,
+    target: f32,
+    loaded: bool,
+    current: impl FnOnce() -> Option<f32>,
+) -> Option<HealthChange> {
+    const WOLF_BASE: f32 = 8.;
+    if max != WOLF_BASE && (loaded || max != target) {
+        return None;
+    }
+    // Only a loaded 8/8 save can be refilled. Preserve wounds and summons.
+    Some(HealthChange {
+        bonus: f64::from(target - WOLF_BASE),
+        base: (max != WOLF_BASE).then_some(f64::from(WOLF_BASE)),
+        refill: (loaded && current() == Some(WOLF_BASE)).then_some(target),
+    })
+}
+
+fn restore_health_cap(h: &mut dyn ServerHost, living: LivingRef, pop: &Population, loaded: bool) {
+    const HEALTH: &str = "minecraft:max_health";
     let Some(max) = living.max_health(h) else {
         return;
     };
-    if max != WOLF_BASE && (e.loaded_from_disk || max != pop.max_health) {
+    let Some(change) = health_change(max, pop.max_health, loaded, || living.health(h)) else {
         return;
-    }
-    // Only migrate an old full 8/8 save. Keep wounds and explicit summon health.
-    let capped = e.loaded_from_disk && max == WOLF_BASE && living.health(h) == Some(WOLF_BASE);
+    };
+    // Install the permanent bonus first so lowering the base cannot clamp a fresh spawn.
     let bonus = AttributeModifier::new(
         Identifier::parse("civilization:wild_health").unwrap(),
-        f64::from(pop.max_health - WOLF_BASE),
+        change.bonus,
         AttributeOperation::AddValue,
     );
     if !living.add_attribute_modifier(h, HEALTH, bonus, ModifierLifetime::Permanent) {
         return;
     }
-    if max != WOLF_BASE {
-        living.set_attribute_base(h, HEALTH, f64::from(WOLF_BASE));
+    if let Some(base) = change.base {
+        living.set_attribute_base(h, HEALTH, base);
     }
-    if capped {
-        living.set_health(h, pop.max_health);
+    if let Some(health) = change.refill {
+        living.set_health(h, health);
     }
 }
 
@@ -157,46 +190,48 @@ pub fn finalize(e: &mut FinalizeSpawnEvent) {
         e.spawn_cancelled = true;
     }
 }
-fn shallows(h: &dyn Host, l: LevelRef, [x, y, z]: [i32; 3]) -> bool {
-    let water = |y| {
-        l.block_state(h, [x, y, z])
-            .is_some_and(|s| s.block().id(h) == "minecraft:water")
-    };
+fn shallows(y: i32, block: impl Fn(i32) -> Option<String>) -> bool {
+    let water = |y| block(y).as_deref() == Some("minecraft:water");
     water(y)
         && (!water(y - 1) || !water(y - 2))
-        && l.block_state(h, [x, y + 1, z]).is_some_and(|s| {
-            matches!(
-                s.block().id(h).as_str(),
-                "minecraft:water" | "minecraft:air"
-            )
-        })
+        && matches!(
+            block(y + 1).as_deref(),
+            Some("minecraft:water" | "minecraft:air")
+        )
 }
 // A terrestrial template rejects water during its final obstruction check.
 // Accept the crocodile only in clear, unfrozen shallows at both checks.
-pub fn position(h: &dyn Host, e: &mut MobSpawnPositionCheckEvent) {
-    if suppressed(e.kind, e.reason) {
-        *e.result = SpawnCheck::Fail;
-    }
-    if e.kind == "civilization:crocodile" && natural(e.reason) {
-        *e.result = if shallows(h, e.level, e.pos.map(|x| x.floor() as i32)) {
+fn spawn_check(
+    kind: &str,
+    reason: SpawnReason,
+    result: &mut SpawnCheck,
+    shallow: impl FnOnce() -> bool,
+) {
+    if suppressed(kind, reason) {
+        *result = SpawnCheck::Fail;
+    } else if kind == "civilization:crocodile" && natural(reason) {
+        *result = if shallow() {
             SpawnCheck::Succeed
         } else {
             SpawnCheck::Fail
         };
     }
 }
+pub fn position(h: &dyn Host, e: &mut MobSpawnPositionCheckEvent) {
+    spawn_check(e.kind, e.reason, e.result, || {
+        let [x, y, z] = e.pos.map(|x| x.floor() as i32);
+        shallows(y, |y| {
+            Some(e.level.block_state(h, [x, y, z])?.block().id(h))
+        })
+    });
+}
 pub fn placement(h: &dyn Host, e: &mut MobSpawnPlacementCheckEvent) {
-    if suppressed(e.kind, e.reason) {
-        *e.result = SpawnCheck::Fail;
-    }
-    if e.kind == "civilization:crocodile" && natural(e.reason) {
+    spawn_check(e.kind, e.reason, e.result, || {
         let BlockPos { x, y, z } = e.pos;
-        *e.result = if shallows(h, e.level, [x, y, z]) {
-            SpawnCheck::Succeed
-        } else {
-            SpawnCheck::Fail
-        };
-    }
+        shallows(y, |y| {
+            Some(e.level.block_state(h, [x, y, z])?.block().id(h))
+        })
+    });
 }
 // The launcher runs this project natively. Horizon also checks a wasm
 // build when packaging, where the SDK omits Registrar::entity_part.
@@ -266,7 +301,7 @@ pub fn register(r: &mut dyn Registrar) {
             },
         )
         .unwrap();
-        attach(r, p.id, behavior::Wild(p.species));
+        attach(r, p.id, behavior::Wild);
     }
     for id in [
         "minecraft:chicken",
@@ -296,6 +331,101 @@ pub fn renderers(e: &mut RegisterEntityRenderersEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_full_legacy_save_is_healed_when_repairing_the_wolf_base() {
+        for (species, target) in [(Wolf, 20.), (Bear, 64.)] {
+            let pop = POPULATIONS.iter().find(|p| p.species == species).unwrap();
+            let change = |max, loaded, hp| health_change(max, pop.max_health, loaded, || hp);
+            let bonus = f64::from(target) - 8.;
+            let old = change(8., true, Some(8.)).unwrap();
+            assert_eq!(old.bonus, bonus);
+            assert_eq!(old.base, None);
+            assert_eq!(old.refill, Some(target));
+            for (loaded, hp) in [(true, Some(3.)), (true, None), (false, Some(8.))] {
+                let keep = change(8., loaded, hp).unwrap();
+                assert_eq!(keep.bonus, bonus);
+                assert_eq!(keep.refill, None);
+            }
+            let fresh = change(target, false, Some(8.)).unwrap();
+            assert_eq!(fresh.base, Some(8.));
+            assert_eq!(fresh.bonus, bonus);
+            assert_eq!(fresh.refill, None);
+            assert!(change(target, true, Some(8.)).is_none());
+            assert!(change(30., false, Some(8.)).is_none());
+        }
+    }
+
+    #[test]
+    fn crocodiles_need_water_near_the_bed_and_room_above() {
+        let water = "minecraft:water";
+        let air = "minecraft:air";
+        let bed = "minecraft:gravel";
+        for (column, expected) in [
+            ([bed, bed, water, air], SpawnCheck::Succeed),
+            ([water, bed, water, air], SpawnCheck::Succeed),
+            ([bed, water, water, water], SpawnCheck::Succeed),
+            ([water, water, water, air], SpawnCheck::Fail),
+            ([bed, bed, air, air], SpawnCheck::Fail),
+            ([bed, water, water, "minecraft:ice"], SpawnCheck::Fail),
+        ] {
+            let mut result = SpawnCheck::Default;
+            spawn_check(
+                "civilization:crocodile",
+                SpawnReason::Natural,
+                &mut result,
+                || shallows(64, |y| column.get((y - 62) as usize).map(|id| (*id).into())),
+            );
+            assert_eq!(result, expected, "{column:?}");
+        }
+    }
+
+    #[test]
+    fn both_spawn_hooks_suppress_excluded_mobs_and_leave_explicit_spawns_alone() {
+        use SpawnCheck::*;
+        use SpawnReason::{Command, Natural};
+        let host = mod_api::testing::FakeHost::new();
+        let level = host.level.level();
+        let dimension = "minecraft:overworld";
+        for (kind, reason, expected) in [
+            ("minecraft:cow", Natural, Fail),
+            ("minecraft:cow", Command, Default),
+            ("civilization:deer", Natural, Default),
+            ("civilization:crocodile", Command, Default),
+            ("civilization:crocodile", Natural, Fail), // Unloaded column.
+        ] {
+            let mut placed = Default;
+            let mut positioned = Default;
+            crate::Mod.mob_spawn_placement_check(
+                &host,
+                &mut MobSpawnPlacementCheckEvent {
+                    dimension,
+                    kind,
+                    reason,
+                    pos: BlockPos::new(1, 64, -2),
+                    default_result: true,
+                    level,
+                    spawner: None,
+                    result: &mut placed,
+                },
+            );
+            crate::Mod.mob_spawn_position_check(
+                &host,
+                &mut MobSpawnPositionCheckEvent {
+                    dimension,
+                    kind,
+                    reason,
+                    pos: [1.5, 64., -1.5],
+                    level,
+                    spawner: None,
+                    mob: UnspawnedMobRef::new(WorldEpoch::new(1), 1),
+                    result: &mut positioned,
+                },
+            );
+            assert_eq!([placed, positioned], [expected; 2], "{kind} {reason:?}");
+        }
+    }
+
     #[test]
     fn creation_is_distinct_from_loading_or_summoning() {
         for id in [

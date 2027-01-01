@@ -316,6 +316,24 @@ impl Journal {
             self.match_input()
         }
     }
+    fn fill_recipe(&self, right: bool) -> Option<(&'static Method, [usize; 4])> {
+        if right {
+            return None;
+        }
+        let method = if self.nav.tab == Tab::Clues && self.nav.expanded {
+            self.guides.get(self.nav.guide)?.recipe()
+        } else {
+            self.choices().get(self.method).copied()
+        }
+        .filter(|m| m.crafting())?;
+        let alternatives = if self.nav.tab == Tab::Clues {
+            std::array::from_fn(|i| method.inputs.get(i).map_or(0, |slot| self.preferred(slot)))
+        } else {
+            self.alternatives
+        };
+        Some((method, alternatives))
+    }
+
     fn apply(&mut self, a: Action, right: bool) {
         self.blur();
         self.map.cancel();
@@ -324,25 +342,13 @@ impl Journal {
         self.pending = None;
         match a {
             Action::Fill(menu) => {
-                let method = if self.nav.tab == Tab::Clues && self.nav.expanded {
-                    self.guides.get(self.nav.guide).and_then(|g| g.recipe())
-                } else {
-                    self.choices().get(self.method).copied()
-                };
-                if !right && let Some(m) = method.filter(|m| m.crafting()) {
-                    let alternatives = if self.nav.tab == Tab::Clues {
-                        std::array::from_fn(|i| {
-                            m.inputs.get(i).map_or(0, |slot| self.preferred(slot))
-                        })
-                    } else {
-                        self.alternatives
-                    };
-                    self.pending = Some(transfer::Request {
-                        menu,
-                        method: m,
-                        alternatives,
-                    });
-                }
+                self.pending =
+                    self.fill_recipe(right)
+                        .map(|(method, alternatives)| transfer::Request {
+                            menu,
+                            method,
+                            alternatives,
+                        });
             }
             Action::Demo(lesson) => self.play(lesson),
             Action::Control(c) => self.control(c),
@@ -463,92 +469,115 @@ pub(crate) fn key(
     if !active(screen) {
         return false;
     }
-    let key = key.strip_prefix("key.keyboard.").unwrap_or(key);
-    with(|s| {
-        if !s.open {
+    with(|s| s.key_at(h, screen.id, screen.mouse, key, repeat, modifiers))
+}
+
+impl Journal {
+    fn key_at(
+        &mut self,
+        h: &dyn ClientHost,
+        screen: &str,
+        mouse: [f32; 2],
+        key: &str,
+        repeat: bool,
+        modifiers: u32,
+    ) -> bool {
+        let key = key.strip_prefix("key.keyboard.").unwrap_or(key);
+        if !self.open {
             if repeat || !matches!(key, "j" | "r" | "u") {
                 return false;
             }
             let hover = h
                 .screen_hovered_item()
                 .and_then(|item| index(&item.id(h)))
-                .filter(|&i| s.book.has(&entries()[i].id));
-            if hover.is_none() && (key != "j" || screen.id == "creative") {
+                .filter(|&i| self.book.has(&entries()[i].id));
+            if hover.is_none() && (key != "j" || screen == "creative") {
                 return false;
             }
-            s.prepare(h);
-            s.show();
+            self.prepare(h);
+            self.show();
             if let Some(i) = hover {
-                s.select(Some(i), key == "u");
+                self.select(Some(i), key == "u");
             }
             return true;
         }
-        if s.player.is_some() {
+        if self.player.is_some() {
             if !repeat {
-                s.demo_key(key);
+                self.demo_key(key);
             }
             return true;
         }
-        if s.typing {
-            s.edit_key(h, key, modifiers);
+        if self.typing {
+            self.edit_key(h, key, modifiers);
             return true;
         }
-        if s.on_map() && s.map_key(key, screen.mouse, repeat) {
+        if self.on_map() && self.map_key(key, mouse, repeat) {
             return true;
         }
-        if !s.in_field() && s.grid.key(key) {
+        if !self.in_field() && self.grid.key(key) {
             return true;
         }
         if !repeat {
             match key {
-                "j" | "escape" | "e" => s.apply(Action::Close, false),
-                "right" => s.turn(1),
-                "left" => s.turn(-1),
-                "up" => s.apply(Action::StepField(-1), false),
-                "down" => s.apply(Action::StepField(1), false),
-                "backspace" => s.apply(Action::Back, false),
-                "enter" if s.nav.tab == Tab::Tree => {
-                    if let Some(&i) = s.routes().get(s.nav.route) {
-                        s.apply(Action::Guide(i), false);
+                "j" | "escape" | "e" => self.apply(Action::Close, false),
+                "right" => self.turn(1),
+                "left" => self.turn(-1),
+                "up" => self.apply(Action::StepField(-1), false),
+                "down" => self.apply(Action::StepField(1), false),
+                "backspace" => self.apply(Action::Back, false),
+                "enter" if self.nav.tab == Tab::Tree => {
+                    if let Some(&i) = self.routes().get(self.nav.route) {
+                        self.apply(Action::Guide(i), false);
                     }
                 }
-                "r" | "u" if !s.in_field() => s.select(s.selected, key == "u"),
+                "r" | "u" if !self.in_field() => self.select(self.selected, key == "u"),
                 _ => {}
             }
         }
         true
-    })
+    }
 }
 pub(crate) fn click(h: &dyn ClientHost, screen: &ScreenView, button: i32, modifiers: u32) -> bool {
     if !active(screen) {
         return false;
     }
-    with(|s| {
-        let was = s.open;
-        if s.on_map() && button == 0 && s.map.press(screen.mouse) {
+    with(|s| s.click_at(h, screen.mouse, button, modifiers))
+}
+
+impl Journal {
+    fn click_at(
+        &mut self,
+        h: &dyn ClientHost,
+        mouse: [f32; 2],
+        button: i32,
+        modifiers: u32,
+    ) -> bool {
+        let was = self.open;
+        if self.on_map() && button == 0 && self.map.press(mouse) {
             return true;
         }
-        if was && button == 0 && s.player.is_none() && !s.in_field() && s.grid.press(screen.mouse) {
-            s.blur();
+        if was && button == 0 && self.player.is_none() && !self.in_field() && self.grid.press(mouse)
+        {
+            self.blur();
             return true;
         }
-        if let Some(&(_, a)) = s
+        if let Some(&(_, a)) = self
             .hits
             .iter()
             .rev()
-            .find(|(rect, _)| inside(*rect, screen.mouse))
+            .find(|(rect, _)| inside(*rect, mouse))
         {
             if matches!(button, 0 | 1) {
-                s.apply(a, button == 1);
-                if s.typing {
-                    s.search.focus(h, screen.mouse, button, modifiers);
+                self.apply(a, button == 1);
+                if self.typing {
+                    self.search.focus(h, mouse, button, modifiers);
                 }
             }
         } else {
-            s.blur()
+            self.blur()
         }
-        was || s.open
-    })
+        was || self.open
+    }
 }
 pub(crate) fn drag(button: i32, mouse: [f32; 2], delta: [f32; 2]) -> bool {
     with(|s| {
@@ -585,31 +614,35 @@ pub(crate) fn scroll(screen: &ScreenView, amount: f64) -> bool {
     if !active(screen) {
         return false;
     }
-    with(|s| {
-        if s.open && s.player.is_none() && amount != 0. {
-            if s.on_map() {
-                s.map.zoom_at(screen.mouse, amount as f32);
+    with(|s| s.scroll_at(screen.mouse, amount))
+}
+
+impl Journal {
+    fn scroll_at(&mut self, mouse: [f32; 2], amount: f64) -> bool {
+        if self.open && self.player.is_none() && amount != 0. {
+            if self.on_map() {
+                self.map.zoom_at(mouse, amount as f32);
                 return true;
             }
-            if !s.in_field() && inside(s.grid.bounds, screen.mouse) {
-                s.grid.scroll(-amount as f32);
+            if !self.in_field() && inside(self.grid.bounds, mouse) {
+                self.grid.scroll(-amount as f32);
                 return true;
             }
             let step = if amount > 0. { -1 } else { 1 };
-            if s.in_field()
-                && s.hits.iter().any(|(r, a)| {
+            if self.in_field()
+                && self.hits.iter().any(|(r, a)| {
                     (matches!(a, Action::Node(_))
-                        || (s.nav.tab == Tab::Clues && matches!(a, Action::Guide(_))))
-                        && inside(*r, screen.mouse)
+                        || (self.nav.tab == Tab::Clues && matches!(a, Action::Guide(_))))
+                        && inside(*r, mouse)
                 })
             {
-                s.apply(Action::StepField(step), false)
+                self.apply(Action::StepField(step), false)
             } else {
-                s.turn(step)
+                self.turn(step)
             }
         }
-        s.open
-    })
+        self.open
+    }
 }
 
 const INK: u32 = 0xff38281d;
@@ -790,3 +823,6 @@ impl Journal {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod module_tests;
