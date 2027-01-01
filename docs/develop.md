@@ -1,6 +1,6 @@
 # Civilization 开发
 
-开发基线为 Minecraft 26.4.1 和 Horizon `nightly-2026-12-29-fbf1ec3`，完整提交号见 [horizon-mod.toml](../horizon-mod.toml)。发布时只面向最新的 Horizon Nightly。以下命令在仓库根目录运行。打开背包按 **J** 查阅[文明手记](field-journal.md)。启动和打包只使用 Civilization，保留原版配方书。
+开发版本见 [horizon-mod.toml](../horizon-mod.toml) 的 `[native]`。发布时只面向最新 Horizon Nightly 及其对应的 Minecraft 版本。以下命令在仓库根目录运行。打开背包按 **J** 查阅[文明手记](field-journal.md)。启动和打包只使用 Civilization，保留原版配方书。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -27,6 +27,15 @@
 | `make pack` | 生成原生模组和 Horizon 整合包，用临时本地注册表验证安装 |
 | `make install-pack` | 通过本地注册表在本机 Horizon 中安装独立的 Civilization Pack 实例，保留玩家的授权选择 |
 
+## GitHub Actions
+
+[CI](https://github.com/lunaticabs/civilization/actions/workflows/ci.yml) 在分支推送、PR、`v*` 标签推送、手动运行和每天 12:37 UTC 触发。每次从[官方 Nightly 的 sdk.json](https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json) 读取一次发布目标，三个系统共用同一个完整提交号。即使模组没有新提交，每天也会测试上游的新版本。
+
+- Linux、macOS 和 Windows 按 SDK 指定的 Rust 版本安装工具链，从同一 Horizon 提交构建并缓存 `cargo-horizon-mod`。官方工具获取并验证 SDK，检查资源、原生和 WebAssembly 编译。随后核对版本、锁文件、格式、Clippy 和 Rust 测试。
+- Linux 通过 `make build` 生成原生源码包，用 `python3 scripts/release.py --check-package` 逐文件比对运行时清单、锁文件、源码与资源，再运行 `cargo horizon-mod fits`。目标版本一致的推送会保留 `.hmod` 和 SHA-256 校验文件 7 天。工作流只有读取仓库的权限，不会创建 Release 或提交上架。
+- 如果 Nightly 超前于仓库，普通运行会给出警告，仅在临时检出中更新版本并验证，不上传临时改版的包。发布标签必须是 `v<模组版本>`，且提交中的 Horizon、Minecraft、Mixins 均须与 Nightly 一致。先按[后续升级](#后续升级)更新并提交，再打标签。内容 API 变化时需人工复核清单。
+- [工作流](../.github/workflows/ci.yml) 无需玩家账号和游戏资源。发布前在有图形设备和对应资源的机器上运行 `make verify`，完成实机、联机、画面和启动器试装回归。
+
 ## 发布单个原生模组
 
 构建使用 `make build`。`make native` 与 `make build` 共用[运行时清单生成脚本](../scripts/native_stage.py)。启动器 0.2.112 会检查开发依赖里的 SDK 特性，直接使用开发清单会因 `testing` 报 `E_NATIVE_FEATURES`。脚本在暂存副本中移除 `[dev-dependencies]`，让 Cargo 离线更新锁文件副本，根目录的开发清单和锁文件保持不变。第一次在新机器上构建时如缺少缓存，先运行 `cargo fetch --locked`。打包和发布检查会对照运行时清单及锁文件核对产物。
@@ -52,7 +61,7 @@ Civilization 原生模组采用 [GNU AGPL 3.0](../LICENSE)（`AGPL-3.0-only`）�
 
 ### 本机试玩
 
-在仓库根目录运行 `make install-pack`。首次安装使用已安装的 `nightly-2026-12-29-fbf1ec3`，创建 `pack:civilization_pack`。只有安装命令使用临时注册表，实例会保留下来。再次执行时会核对已有文件，遇到同名但内容不同的整合包会停止，不会覆盖它。
+在仓库根目录运行 `make install-pack`。首次安装使用与清单匹配的已安装 Nightly，创建 `pack:civilization_pack`。只有安装命令使用临时注册表，实例会保留下来。再次执行时会核对已有文件，遇到同名但内容不同的整合包会停止，不会覆盖它。
 
 Horizon 0.2.112 中，直接单击左栏的 **Civilization Pack** 会跳到「模组 → 整合包」。要打开这个实例的主页，请右键点击 **Civilization Pack**，选择「启动选项…」，再按 Esc 关闭「实例设置」。无需修改或保存设置。
 
@@ -93,7 +102,7 @@ make run WORLD=Kitchen GAME_ARGS="--render-distance 6"
 如果刚安装 Nightly，运行 `make prepare` 准备资源。如果客户端报 `isn't registered in .../run-leases`，在 `make setup` 后用已登录的官方启动器运行一次基础版本。下面的命令在主菜单离屏渲染五帧后自动退出，不打开模组世界。随后再用 Make 启动构建版本。
 
 ```sh
-horizon-launcher play --instance civilization-2641 --version nightly-2026-12-29-fbf1ec3 --arg=--offscreen --arg=--frames --arg=5
+horizon-launcher play --instance civilization-2641 --version nightly-2027-01-01-0632bb9 --arg=--offscreen --arg=--frames --arg=5
 ```
 
 默认从 macOS 的 Horizon 版本目录匹配项目提交。可通过 `VERSIONS` 指定版本目录、`BASE` 指定版本名称、`RESOURCES` 指定包含 `horizon-resources.json` 的绝对路径。联调和实机测试需要该版本对应的 `horizon-client` 和 `horizon-ctl`。

@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  schedule:
+    - cron: '37 12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nightly:
+    name: Resolve Horizon Nightly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.sdk.outputs.revision }}
+      rust: ${{ steps.sdk.outputs.rust }}
+      current: ${{ steps.sdk.outputs.current }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test SDK selection
+        run: python3 -m unittest discover -s .github/scripts
+      - name: Resolve the published SDK once for all runners
+        id: sdk
+        run: |
+          curl -fsSL --retry 4 --max-time 60 -o "$RUNNER_TEMP/nightly.json" \
+            https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json
+          python3 .github/scripts/nightly.py "$RUNNER_TEMP/nightly.json"
+
+  check:
+    name: Check (${{ matrix.os }})
+    needs: nightly
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      SDK_REV: ${{ needs.nightly.outputs.revision }}
+      RUSTUP_TOOLCHAIN: ${{ needs.nightly.outputs.rust }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install the SDK's Rust toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+            --component clippy,rustfmt --target wasm32-unknown-unknown
+          rustc -vV
+
+      - name: Cache the matching mod tool
+        id: tool
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-horizon-mod*
+          key: horizon-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.SDK_REV }}
+      - name: Fetch the exact source for cargo-horizon-mod
+        if: steps.tool.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: horizon-rust/horizon
+          ref: ${{ env.SDK_REV }}
+          path: .horizon/tool
+          persist-credentials: false
+      - name: Compile cargo-horizon-mod
+        if: steps.tool.outputs.cache-hit != 'true'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: cargo install --locked --debug --path .horizon/tool/crates/cargo-horizon-mod
+
+      # Only the disposable checkout changes. Tags must already pin the Nightly.
+      - name: Move the CI checkout to Nightly
+        if: needs.nightly.outputs.current != 'true'
+        run: cargo horizon-mod update --horizon "$SDK_REV"
+      - name: Verify the SDK, resources, native and WebAssembly targets
+        run: |
+          cargo horizon-mod check
+          python .github/scripts/nightly.py --verify
+          git diff --exit-code -- Cargo.toml Cargo.lock
+      - name: Check formatting and lints
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      # The .hmod contains portable source. Build it once through the same
+      # staging code as make release, without a launcher or player profile.
+      - name: Build and verify Civilization
+        if: runner.os == 'Linux'
+        run: |
+          cargo fetch --locked
+          make build
+          python3 scripts/release.py --check-package
+          cargo horizon-mod fits target/horizon-mod/civilization.hmod --build "$SDK_REV"
+          git diff --exit-code -- Cargo.toml Cargo.lock
+          cd target/horizon-mod
+          sha256sum civilization.hmod | tee SHA256SUMS
+      - name: Keep the verified package
+        if: runner.os == 'Linux' && needs.nightly.outputs.current == 'true' && github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: civilization-${{ github.sha }}-${{ env.SDK_REV }}
+          path: |
+            target/horizon-mod/civilization.hmod
+            target/horizon-mod/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

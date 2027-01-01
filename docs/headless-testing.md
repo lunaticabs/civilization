@@ -17,7 +17,7 @@
 
 ## Horizon 已经提供什么
 
-[Horizon 官方测试指南](https://playhorizon.dev/docs/test-a-mod)介绍了普通 Rust 测试、开启 `horizon-mod-api/testing` 的 `FakeHost`、包检查和实机验证。以下能力以 [horizon-mod.toml](../horizon-mod.toml) 锁定的 `fbf1ec3` 为准。
+[Horizon 官方测试指南](https://playhorizon.dev/docs/test-a-mod)介绍了普通 Rust 测试、开启 `horizon-mod-api/testing` 的 `FakeHost`、包检查和实机验证。以下能力以 [horizon-mod.toml](../horizon-mod.toml) 锁定的 SDK 为准。
 
 | 官方能力 | 项目怎样用 | 还需要什么 |
 | --- | --- | --- |

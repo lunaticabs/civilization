@@ -1,4 +1,5 @@
 """Stage a single Horizon mod for review. Only the isolated launcher sees the test index."""
+import argparse
 from datetime import date
 import hashlib
 import json
@@ -37,7 +38,8 @@ def verify_package(report):
     sdk = json.loads(Path(".horizon/sdk/sdk.json").read_bytes())
     build = sdk["build"]
     api, revision, mixins = report["api"].split("/")
-    if api != "native-1" or (revision, report["game"]) != (build["commit"], build["game"]):
+    if (api != "native-1" or mixins != sdk["mixins"]["rev"]
+            or (revision, report["game"]) != (build["commit"], build["game"])):
         raise SystemExit("Package and SDK revisions differ")
     paths = {"horizon-mod.toml", "icon.png", "Cargo.toml", "Cargo.lock", "LICENSE", "README.md"}
     for folder in ("assets", "src", "data"):
@@ -86,9 +88,13 @@ def test_install(tmp, index, package):
     print(f"临时实例试装通过，搜索到 {result['title']} · {result['author']}，已安装 {mod['number']}。")
 
 
-def prepare(tmp):
+def check_package():
     report = json.loads(subprocess.check_output(tool("check", MOD, "--json")))["report"]
-    build, mixins, rust = verify_package(report)
+    return report, verify_package(report)
+
+
+def prepare(tmp):
+    report, (build, mixins, rust) = check_package()
     revision = build["commit"]
     version = report["version"]
     filename = f"civilization-{version}.hmod"
@@ -167,6 +173,13 @@ def prepare(tmp):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-package", action="store_true",
+                        help="verify the built .hmod and its sources without running the launcher")
+    if parser.parse_args().check_package:
+        checked, _ = check_package()
+        print(f"Verified {MOD} ({checked['api']}, Minecraft {checked['game']})")
+        raise SystemExit(0)
     root = Path("target/publish").resolve()
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root) as work:
