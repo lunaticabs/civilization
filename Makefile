@@ -1,3 +1,20 @@
+# Enter the project toolchain once, preserving Make flags and user overrides.
+TARGETS := sdk run test-world survival build release pack install-pack test test-module test-integration test-game test-multiplayer test-visual clippy install-mutants mutants mutants-all check smoke verify setup runtime native prepare client
+.PHONY: help sync doctor $(TARGETS)
+.NOTPARALLEL:
+help:
+	@echo 'make doctor | sync | $(TARGETS)'
+
+doctor sync:
+	@python3 scripts/toolchain.py $@
+
+ifndef CIVILIZATION_TOOLS
+.PHONY: bootstrap
+$(TARGETS): bootstrap
+	@:
+bootstrap:
+	@python3 scripts/toolchain.py run $(MAKE) $(filter $(TARGETS),$(MAKECMDGOALS))
+else
 # The SDK and launcher own compilation. Make only selects a profile and inputs.
 VERSIONS ?= $(HOME)/Library/Application Support/horizon-launcher/versions
 SDK_BUILD := $(shell sed -n 's/^horizon = "\([0-9a-f]*\)"/\1/p' horizon-mod.toml)
@@ -5,7 +22,8 @@ PIN := $(shell echo "$(SDK_BUILD)" | cut -c1-7)
 BASE ?= $(shell cd "$(VERSIONS)" 2>/dev/null && ls -d nightly-*-$(PIN) 2>/dev/null | tail -1)
 GAME := $(shell sed -n 's/^game = "\([^"]*\)"/\1/p' horizon-mod.toml)
 RESOURCES ?= $(VERSIONS)/$(BASE)/.local/horizon-client/$(GAME)
-INSTANCE := civilization-2641
+GAME_ID := $(subst .,,$(GAME))
+INSTANCE := civilization-$(GAME_ID)
 WORLD ?= Civilization-Dev
 GAME_DIR ?= $(CURDIR)/.horizon/dev/$(GAME)/base
 # Reuse the launcher's complete, pinned API + runtime when available.
@@ -23,15 +41,14 @@ VISUAL_PYTHON ?= uv run --isolated --python 3.12 --with pillow==12.2.0 python
 MUTANTS_VERSION := 27.1.0
 MUTANTS_JOBS ?= 3
 
-.PHONY: sdk help run test-world survival build release pack install-pack test test-module test-integration test-game test-multiplayer test-visual clippy install-mutants mutants mutants-all check smoke verify setup runtime native prepare
-.NOTPARALLEL:
-help:
-	@echo 'make prepare | setup | survival | run | test-world | build | release | pack | install-pack | test | test-module | test-integration | test-game | test-multiplayer | test-visual | clippy | install-mutants | mutants | mutants-all | check | smoke | verify'
+client:
+	@if test -z "$(BASE)"; then python3 scripts/toolchain.py client "$(VERSIONS)"; fi
 
-prepare:
+prepare: client
 	horizon-launcher prepare --version "$(BASE)"
 
-runtime:
+runtime: $(if $(filter file,$(origin RESOURCES)),client)
+	@if test ! -f "$(RESOURCES)/horizon-resources.json" && test "$(origin RESOURCES)" = file; then horizon-launcher prepare --version "$(BASE)"; fi
 	@test -f "$(RESOURCES)/horizon-resources.json" || { echo 'Set RESOURCES to prepared Horizon resources (see docs/develop.md)'; exit 1; }
 	@mkdir -p "$(GAME_DIR)"
 
@@ -44,6 +61,7 @@ test-world: runtime
 	cargo horizon-mod run -- $(ARGS)
 
 build: sdk
+	cargo fetch --locked
 	python3 scripts/native_stage.py "$(PACKAGE)"
 	@mkdir -p "$(PACKAGE)/.horizon/sdk" target/horizon-mod
 	@rsync -a --delete .horizon/sdk/ "$(PACKAGE)/.horizon/sdk/"
@@ -57,28 +75,27 @@ release: check test build
 pack: build
 	python3 scripts/modpack.py
 
-install-pack: build
+install-pack: client build
 	python3 scripts/modpack.py --install
 
-sdk:
-	@test -f .horizon/sdk/build && grep -q "$$(cat .horizon/sdk/build)" horizon-mod.toml || cargo horizon-mod check
+sdk: ;
 
 test: sdk
-	cargo test
+	cargo test --locked
 
 test-module: sdk
-	cargo test --lib module_tests::
+	cargo test --locked --lib module_tests::
 
 test-integration: sdk
-	cargo test --lib integration_tests::
+	cargo test --locked --lib integration_tests::
 
-test-game: sdk
+test-game: sdk $(if $(filter --list,$(GAME_TEST)),,client)
 	python3 scripts/game_tests.py "$(CONTROL)" "$(GAME_TEST)"
 
-test-multiplayer: sdk
+test-multiplayer: sdk client
 	python3 scripts/multiplayer_tests.py "$(CONTROL)" "$(NATIVE_CLIENT)" "$(RESOURCES)"
 
-test-visual: sdk
+test-visual: sdk client
 	$(VISUAL_PYTHON) scripts/visual_tests.py "$(CONTROL)" "$(SCENE)"
 
 clippy: sdk
@@ -104,11 +121,12 @@ check:
 	cargo horizon-mod check
 
 setup:
-	@horizon-launcher instance list --json | python3 -c 'import json,sys; sys.exit(not any(i["id"]=="$(INSTANCE)" for i in json.load(sys.stdin)))' || horizon-launcher instance create "Civilization 2641"
+	@horizon-launcher instance list --json | python3 -c 'import json,sys; sys.exit(not any(i["id"]=="$(INSTANCE)" for i in json.load(sys.stdin)))' || horizon-launcher instance create "Civilization $(GAME_ID)"
 	$(MAKE) native TRUST=--trust-native-code
 
 VERSION = python3 scripts/native_version.py "$(INSTANCE)" "$(VERSIONS)" "$(SDK_BUILD)"
-native: sdk
+native: sdk client
+	cargo fetch --locked
 	python3 scripts/native_stage.py "$(MODS)/civilization"
 	horizon-launcher native-build "$(CURDIR)/$(MODS)" --instance $(INSTANCE) --version "$(BASE)" $(TRUST)
 
@@ -120,7 +138,8 @@ survival: GAME_DIR = $(shell horizon-launcher instance list --json | python3 -c 
 survival: runtime native
 	@build=$$($(VERSION)) && "$(VERSIONS)/$$build/horizon-client" $(ARGS)
 
-smoke:
+smoke: client
 	python3 -u scripts/smoke.py "$(CONTROL)"
 
 verify: check clippy test test-game test-multiplayer test-visual pack smoke
+endif

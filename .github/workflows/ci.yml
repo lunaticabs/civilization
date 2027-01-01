@@ -20,11 +20,13 @@ jobs:
   nightly:
     name: Resolve Horizon Nightly
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 35
     outputs:
       revision: ${{ steps.sdk.outputs.revision }}
       rust: ${{ steps.sdk.outputs.rust }}
       current: ${{ steps.sdk.outputs.current }}
+      candidate: ${{ steps.sdk.outputs.candidate }}
+      digest: ${{ steps.snapshot.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,14 +35,40 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts
       - name: Resolve the published SDK once for all runners
         id: sdk
+        run: python3 .github/scripts/nightly.py select
+      - name: Cache the candidate mod tool
+        if: steps.sdk.outputs.candidate == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .horizon/tools/${{ steps.sdk.outputs.revision }}/bin
+          key: horizon-cli-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.sdk.outputs.rust }}-${{ steps.sdk.outputs.revision }}
+      - name: Prepare the manifest and resolve SDK dependency changes once
+        if: steps.sdk.outputs.candidate == 'true'
+        env:
+          SDK_REV: ${{ steps.sdk.outputs.revision }}
         run: |
-          curl -fsSL --retry 4 --max-time 60 -o "$RUNNER_TEMP/nightly.json" \
-            https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json
-          python3 .github/scripts/nightly.py "$RUNNER_TEMP/nightly.json"
+          python3 scripts/toolchain.py ci --upgrade "$SDK_REV"
+          git diff --exit-code -- Cargo.toml
+          git diff -- horizon-mod.toml Cargo.lock
+      - name: Record the exact build inputs
+        id: snapshot
+        run: python3 .github/scripts/nightly.py snapshot
+      - name: Share the candidate with all three runners
+        if: steps.sdk.outputs.candidate == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-update
+          path: |
+            horizon-mod.toml
+            Cargo.lock
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
 
   check:
     name: Check (${{ matrix.os }})
     needs: nightly
+    if: github.event_name != 'schedule' || needs.nightly.outputs.current == 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +80,7 @@ jobs:
         shell: bash
     env:
       SDK_REV: ${{ needs.nightly.outputs.revision }}
-      RUSTUP_TOOLCHAIN: ${{ needs.nightly.outputs.rust }}
+      EXPECTED_DIGEST: ${{ needs.nightly.outputs.digest }}
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,43 +89,25 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Install the SDK's Rust toolchain
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
-            --component clippy,rustfmt --target wasm32-unknown-unknown
-          rustc -vV
-
       - name: Cache the matching mod tool
-        id: tool
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cargo/bin/cargo-horizon-mod*
-          key: horizon-cli-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.SDK_REV }}
-      - name: Fetch the exact source for cargo-horizon-mod
-        if: steps.tool.outputs.cache-hit != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          path: .horizon/tools/${{ env.SDK_REV }}/bin
+          key: horizon-cli-v2-${{ runner.os }}-${{ runner.arch }}-${{ needs.nightly.outputs.rust }}-${{ env.SDK_REV }}
+      - name: Download the candidate
+        if: needs.nightly.outputs.candidate == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          repository: horizon-rust/horizon
-          ref: ${{ env.SDK_REV }}
-          path: .horizon/tool
-          persist-credentials: false
-      - name: Compile cargo-horizon-mod
-        if: steps.tool.outputs.cache-hit != 'true'
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-        run: cargo install --locked --debug --path .horizon/tool/crates/cargo-horizon-mod
-
-      # Only the disposable checkout changes. Tags must already pin the Nightly.
-      - name: Move the CI checkout to Nightly
-        if: needs.nightly.outputs.current != 'true'
-        run: cargo horizon-mod update --horizon "$SDK_REV"
-      - name: Verify the SDK, resources, native and WebAssembly targets
-        run: |
-          cargo horizon-mod check
-          python .github/scripts/nightly.py --verify
-          git diff --exit-code -- Cargo.toml Cargo.lock
+          name: sdk-update
+          path: target/sdk-update
+      - name: Use only the prepared manifest and lockfile
+        if: needs.nightly.outputs.candidate == 'true'
+        run: python .github/scripts/nightly.py restore
+      - name: Sync the project tools and check native and WebAssembly targets
+        run: python scripts/toolchain.py ci
       - name: Check formatting and lints
         run: |
+          rustc -vV
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
       - name: Run Rust tests
@@ -108,15 +118,22 @@ jobs:
       - name: Build and verify Civilization
         if: runner.os == 'Linux'
         run: |
-          cargo fetch --locked
           make build
           python3 scripts/release.py --check-package
           cargo horizon-mod fits target/horizon-mod/civilization.hmod --build "$SDK_REV"
-          git diff --exit-code -- Cargo.toml Cargo.lock
           cd target/horizon-mod
           sha256sum civilization.hmod | tee SHA256SUMS
+      - name: Confirm the tested inputs
+        env:
+          SDK_RUST: ${{ needs.nightly.outputs.rust }}
+        run: |
+          git diff --exit-code -- Cargo.toml
+          python .github/scripts/nightly.py verify
       - name: Keep the verified package
-        if: runner.os == 'Linux' && needs.nightly.outputs.current == 'true' && github.event_name == 'push'
+        if: >-
+          runner.os == 'Linux' &&
+          ((needs.nightly.outputs.current == 'true' && github.event_name == 'push') ||
+           github.event_name == 'schedule')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: civilization-${{ github.sha }}-${{ env.SDK_REV }}
@@ -125,3 +142,33 @@ jobs:
             target/horizon-mod/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+
+  promote:
+    name: Commit the tested SDK to master
+    needs: [nightly, check]
+    if: >-
+      github.repository == 'lunaticabs/civilization' && github.event_name == 'schedule' &&
+      github.ref == 'refs/heads/master' && needs.nightly.outputs.current == 'false' &&
+      needs.check.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-update
+          path: target/sdk-update
+      - name: Recheck Nightly and fast-forward only the tested master
+        env:
+          SDK_REV: ${{ needs.nightly.outputs.revision }}
+          SDK_RUST: ${{ needs.nightly.outputs.rust }}
+          EXPECTED_DIGEST: ${{ needs.nightly.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --local credential.https://github.com.helper '!gh auth git-credential'
+          python3 .github/scripts/nightly.py promote

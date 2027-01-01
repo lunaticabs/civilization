@@ -4,11 +4,14 @@
 
 | 命令 | 用途 |
 | --- | --- |
+| `make doctor` | 只读检查本地 SDK、项目 CLI、Rust 组件和 Python |
+| `make sync` | 提前安装当前提交指定的工具链和 SDK |
+| `make client` | 按需安装匹配的 Horizon Nightly，不启动客户端 |
 | `make survival` | 启动器按当前源码构建，进入持久生存存档 |
 | `make run` | 用官方 `cargo horizon-mod run` 启动独立的创造模式开发世界 |
 | `make test-world` | 直接新建超平坦测试世界，默认以时间命名，草地上站立高度为 Y=69 |
 | `CIVILIZATION_JOURNAL_DEBUG=1 make run` | 在三个玩家页签旁加上「完整图鉴」，方便核对全部条目、配方和推演 |
-| `make native` | 构建并核对 26.4.1 开发实例，不进入游戏 |
+| `make native` | 构建并核对当前游戏版本的开发实例，不进入游戏 |
 | `make check` | 检查 API、资源引用及打包规则 |
 | `make test` | 运行全套 Rust 测试，含模块、集成与资源检查 |
 | `make test-module` | 无界面验证单个玩法模块的连续操作 |
@@ -27,24 +30,41 @@
 | `make pack` | 生成原生模组和 Horizon 整合包，用临时本地注册表验证安装 |
 | `make install-pack` | 通过本地注册表在本机 Horizon 中安装独立的 Civilization Pack 实例，保留玩家的授权选择 |
 
+## 本地同步
+
+拉取代码后直接运行需要的 Make 目标即可。比如在 `master` 上执行以下命令。
+
+```sh
+git pull --ff-only
+make test
+```
+
+[工具链脚本](../scripts/toolchain.py) 按当前检出的 `horizon-mod.toml` 选择 Horizon 的完整提交号，读取对应 SDK 的 Rust 版本。缺少工具时，脚本用 rustup 安装指定版本及 rustfmt、Clippy 和 `wasm32-unknown-unknown`，从同一 Horizon 提交构建 `cargo-horizon-mod`，再由官方工具获取并验证签名 SDK。首次同步需要网络和编译时间。已有匹配缓存时可直接复用。
+
+- CLI 按完整提交保存在 `.horizon/tools/<提交号>/bin/`，当前 SDK 在 `.horizon/sdk/`。Make 只为本次进程及其子进程设置 PATH 和 `RUSTUP_TOOLCHAIN`。切换分支后，下次 Make 自动跟随该分支的版本。直接执行全局 cargo 命令可能使用另一套工具。
+- `make doctor` 只检查构建环境，`make sync` 可以提前准备。两者和 `make test` 都无需游戏客户端。同步不会拉取 Git 提交、改写玩家实例或主动追踪新 Nightly。
+- 需要游戏的命令按构建号匹配已安装的 Nightly。缺少时优先使用启动器的 `--download-only`，旧版启动器则在隔离目录安装，只移入所需版本。使用默认资源目录时，启动前会按需运行 `horizon-launcher prepare`。这一步需要本机有权使用的游戏资源。已有的 `BASE`、`VERSIONS` 和 `RESOURCES` 覆盖方式仍可使用。
+
 ## GitHub Actions
 
-[CI](https://github.com/lunaticabs/civilization/actions/workflows/ci.yml) 在分支推送、PR、`v*` 标签推送、手动运行和每天 12:37 UTC 触发。每次从[官方 Nightly 的 sdk.json](https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json) 读取一次发布目标，三个系统共用同一个完整提交号。即使模组没有新提交，每天也会测试上游的新版本。
+[CI](https://github.com/lunaticabs/civilization/actions/workflows/ci.yml) 在分支推送、PR、`v*` 标签推送、手动运行和每天 12:37 UTC 触发。每日任务读取[官方 Nightly 的 sdk.json](https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json)。仓库已对齐时跳过三平台重建。
 
-- Linux、macOS 和 Windows 按 SDK 指定的 Rust 版本安装工具链，从同一 Horizon 提交构建并缓存 `cargo-horizon-mod`。官方工具获取并验证 SDK，检查资源、原生和 WebAssembly 编译。随后核对版本、锁文件、格式、Clippy 和 Rust 测试。
-- Linux 通过 `make build` 生成原生源码包，用 `python3 scripts/release.py --check-package` 逐文件比对运行时清单、锁文件、源码与资源，再运行 `cargo horizon-mod fits`。目标版本一致的推送会保留 `.hmod` 和 SHA-256 校验文件 7 天。工作流只有读取仓库的权限，不会创建 Release 或提交上架。
-- 如果 Nightly 超前于仓库，普通运行会给出警告，仅在临时检出中更新版本并验证，不上传临时改版的包。发布标签必须是 `v<模组版本>`，且提交中的 Horizon、Minecraft、Mixins 均须与 Nightly 一致。先按[后续升级](#后续升级)更新并提交，再打标签。内容 API 变化时需人工复核清单。
-- [工作流](../.github/workflows/ci.yml) 无需玩家账号和游戏资源。发布前在有图形设备和对应资源的机器上运行 `make verify`，完成实机、联机、画面和启动器试装回归。
+1. 发现新版时，Linux 在临时检出中调用共用脚本和官方 `cargo horizon-mod update`，一起更新 Horizon、Minecraft、Mixins，解析必要的 `Cargo.lock` 变化。记录清单和锁文件的摘要，供所有后续任务核对。
+2. Linux、macOS 和 Windows 使用同一份候选文件和同一套同步脚本，验证签名 SDK、资源、原生及 WebAssembly 编译、格式、Clippy 和 Rust 测试。Linux 还运行 `make build`、`python3 scripts/release.py --check-package` 和 `cargo horizon-mod fits`。版本匹配的推送及有更新的每日构建会保留原生源码包和 SHA-256 校验文件 7 天。
+3. 只有本仓库 `master` 的定时任务在三平台全部成功后，才进入独立的写入任务。再次核对 Nightly、清单、摘要和远端提交号，只提交已验证的 `horizon-mod.toml` 及有变化的 `Cargo.lock`。如果测试期间上游或 `master` 变化，本轮停止写入。提交信息包含验证记录的链接。
+4. 普通推送、PR 和手动运行都无权写入。手动运行可在版本相同时演练候选文件传递。发布标签必须是 `v<模组版本>`，且三个版本字段都已对齐。内容 API 变化或测试失败时查看运行日志，手动完成必要的适配。
+
+工作流不会修改模组自身的版本号、打标签或发布 Release。发布前在有图形设备和游戏资源的机器上执行 `make verify`，补充实机、联机、画面和启动器试装回归。
 
 ## 发布单个原生模组
 
-构建使用 `make build`。`make native` 与 `make build` 共用[运行时清单生成脚本](../scripts/native_stage.py)。启动器 0.2.112 会检查开发依赖里的 SDK 特性，直接使用开发清单会因 `testing` 报 `E_NATIVE_FEATURES`。脚本在暂存副本中移除 `[dev-dependencies]`，让 Cargo 离线更新锁文件副本，根目录的开发清单和锁文件保持不变。第一次在新机器上构建时如缺少缓存，先运行 `cargo fetch --locked`。打包和发布检查会对照运行时清单及锁文件核对产物。
+构建使用 `make build`。`make native` 与 `make build` 共用[运行时清单生成脚本](../scripts/native_stage.py)。启动器 0.2.112 会检查开发依赖里的 SDK 特性，直接使用开发清单会因 `testing` 报 `E_NATIVE_FEATURES`。脚本在暂存副本中移除 `[dev-dependencies]`，让 Cargo 离线更新锁文件副本，根目录的开发清单和锁文件保持不变。构建目标先运行 `cargo fetch --locked` 准备缓存。打包和发布检查会对照运行时清单及锁文件核对产物。
 
 运行 `make release`。查看 `target/publish/0.2.0/preview.md`、`release.md` 和 `submission.md`。命令会检查源码、运行全套 Rust 测试、编译原生库、生成单模组索引，并在独立临时目录里创建实例和安装模组。它不会发布、写入日常使用的实例、授予原生代码权限或启动游戏。
 
 公开前核对作者、许可证、资源来源和提交声明。准备公开的代码应与打包时完全一致，包括未跟踪的新文件。按[官方发布指南](https://playhorizon.dev/docs/publish-a-mod)，把 `civilization-0.2.0.hmod` 作为 `v0.2.0` 的 GitHub Release 附件。输出目录下的 `registry/` 仅用于本地试装，只包含本次版本。更新时从 [horizon-rust/horizon-mods](https://github.com/horizon-rust/horizon-mods) 最新的 `main` 分支建立新分支，把生成的 `[[versions]]` 段放在 `mods/civilization.toml` 已有版本之前，原样保留历史记录。按需同步简介和截图，再用 `submission.md` 填写更新 PR，附上公开附件的下载链接。若正式发布时间变化，同步调整条目的 `published` 日期。已公开的版本不能替换文件。
 
-本地审核使用 PATH 中的 `cargo-horizon-mod`。复核时可把注册表 [指定版本](https://github.com/horizon-rust/horizon-mods/blob/main/.github/horizon-rev) 的工具目录放在 PATH 最前面。检查器的版本和模组编译使用的游戏 SDK 分别管理。
+`make release` 使用项目专用的 `cargo-horizon-mod`。提交上架前还可单独对照注册表[指定的审核版本](https://github.com/horizon-rust/horizon-mods/blob/main/.github/horizon-rev)复核。
 
 ## 本地整合包测试
 
@@ -95,11 +115,11 @@ make run WORLD=Kitchen GAME_ARGS="--render-distance 6"
 
 ## 换一台机器
 
-1. 安装 Horizon 启动器及 CLI、Rust 和官方 [cargo-horizon-mod](https://github.com/horizon-rust/horizon/blob/main/docs/modding/src/start/first-mod.md)。准备好 `horizon-mod.toml` 锁定的 Nightly 和 Minecraft 26.4.1 资源。开发命令还使用 Make、Python 3 和 rsync。
-2. 运行 `rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown`。该版打包工具会按版本名查找 Rust。然后运行 `make check` 获取 SDK。只做单模组开发可直接运行 `make run`。
-3. 运行前先审阅原生模组源码。首次运行 `make setup` 会创建或复用 `Civilization 2641` 并向启动器传入 `--trust-native-code`。原生模组以当前用户权限运行，启动器会记住信任。之后运行 `make survival` 即可。
+1. 准备 Git、Make、curl、rsync、rustup 和系统编译工具。安装 Python 3.12，或准备 Python 3 和 uv，由脚本按需安装 Python 3.12。首次运行 `make sync`，再用 `make doctor` 检查。
+2. 实机调试还需安装 Horizon 启动器和 CLI。运行 `make prepare` 可提前准备匹配的 Nightly 和游戏资源。只做单模组开发可直接运行 `make run`。
+3. 原生代码以当前用户权限运行，先审阅源码。首次使用启动器生存实例时运行 `make setup`，它会创建或复用按游戏版本区分的实例，例如 `Civilization 2641`，并向启动器传入 `--trust-native-code`。之后运行 `make survival`。
 
-如果刚安装 Nightly，运行 `make prepare` 准备资源。如果客户端报 `isn't registered in .../run-leases`，在 `make setup` 后用已登录的官方启动器运行一次基础版本。下面的命令在主菜单离屏渲染五帧后自动退出，不打开模组世界。随后再用 Make 启动构建版本。
+如果客户端报 `isn't registered in .../run-leases`，在 `make setup` 后用已登录的官方启动器运行一次基础版本。下面的示例需按当前版本替换实例和 Nightly 名称。命令在主菜单离屏渲染五帧后自动退出，不打开模组世界。随后再用 Make 启动构建版本。
 
 ```sh
 horizon-launcher play --instance civilization-2641 --version nightly-2027-01-01-0632bb9 --arg=--offscreen --arg=--frames --arg=5
@@ -109,13 +129,13 @@ horizon-launcher play --instance civilization-2641 --version nightly-2027-01-01-
 
 ## 后续升级
 
-发布前核对 [最新 Nightly](https://github.com/horizon-rust/horizon/releases/tag/nightly) 的完整提交号。使用对应版本的官方工具运行 `cargo horizon-mod update --horizon <目标提交号>`，检查 `horizon-mod.toml` 和 `Cargo.lock`，再重新构建。用 `cargo horizon-mod fits target/horizon-mod/civilization.hmod --build <目标提交号>` 核对目标，随后在该版游戏中运行实机测试。
+日常更新由定时任务处理。需手动适配时，先核对 [最新 Nightly](https://github.com/horizon-rust/horizon/releases/tag/nightly) 的完整提交号。使用对应版本的官方工具运行 `cargo horizon-mod update --horizon <目标提交号>`，检查 `horizon-mod.toml` 和 `Cargo.lock`，再重新构建。用 `cargo horizon-mod fits target/horizon-mod/civilization.hmod --build <目标提交号>` 核对目标，随后在该版游戏中运行实机测试。
 
 升级时同步检查开发实例、资源和 SDK，重新运行 `make verify`。构建结束后，`scripts/native_version.py` 核对启动器实际选择的客户端、完整提交号和模组清单。如果模组被跳过或版本不一致，命令会在进入世界前终止。已安装的同版本预编译 API 和运行时可供 Cargo 复用。
 
 ## 自动化测试
 
-- `make clippy` 把项目警告视为错误。最小 Rust 工具链缺少该组件时，运行 `rustup component add clippy`。改动关键规则后可按[变异测试指南](mutation-testing.md)检查新增测试是否能发现故意引入的错误。
+- `make clippy` 把项目警告视为错误。缺少组件时，`make sync` 会自动安装。改动关键规则后可按[变异测试指南](mutation-testing.md)检查新增测试是否能发现故意引入的错误。
 - [无界面测试指南](headless-testing.md)说明了 Horizon 提供的测试工具、项目补齐的部分和场景示例。`make test-module` 检查模块内的状态变化，`make test-integration` 检查多个模块如何传递物品与进度。这两个命令都不需要图形会话、游戏资源或存档。
 - `make test` 先确认 SDK 已就绪，再执行 `cargo test`。SDK 的 `testing` 特性由开发依赖启用。已有 SDK 时可直接用 `cargo test journal::ui::transfer` 检查自动填充，或用 `cargo test -- --test-threads=1` 串行复查。玩法规则、存档与资源测试的边界见[单元测试评审](unit-test-review.md)。
 - `cargo test --lib -- hearth::bundling paleo::basket paleo::kit wildlife::hunt::carcass` 可集中复查物品事务。短操作序列由 `src/lib.rs` 的 `test_sequences` 确定性枚举，断言保留失败输入。手记布局测试按屏幕位置和可见范围检查点击区域，可用 `cargo test journal::ui::tests` 单独运行。
